@@ -21,8 +21,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   import PhoenixKitWeb.Components.Core.Icon, only: [icon: 1]
 
-  alias PhoenixKit.Users.Auth.Scope
   alias Phoenix.LiveView.JS
+  alias PhoenixKit.Users.Auth.Scope
   alias PhoenixKitVisualBuilder.Breakpoints
   alias PhoenixKitVisualBuilder.Components
   alias PhoenixKitVisualBuilder.Documents
@@ -875,23 +875,20 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   defp layer_label(node) do
     case Components.get(node["type"]) do
-      nil ->
-        node["type"]
+      nil -> node["type"]
+      mod -> mod.label() <> layer_detail(node, mod)
+    end
+  end
 
-      mod ->
-        text =
-          case mod.text_prop() do
-            nil -> nil
-            prop -> node["props"][prop]
-          end
+  # A hint after the label: the node's text, else its tag when not a div.
+  defp layer_detail(node, mod) do
+    text = if prop = mod.text_prop(), do: node["props"][prop]
+    tag = node["props"]["tag"] || node["props"]["level"]
 
-        tag = node["props"]["tag"] || node["props"]["level"]
-
-        cond do
-          is_binary(text) and text != "" -> mod.label() <> " · " <> String.slice(text, 0, 28)
-          tag && tag != "div" -> mod.label() <> " · " <> tag
-          true -> mod.label()
-        end
+    cond do
+      is_binary(text) and text != "" -> " · " <> String.slice(text, 0, 28)
+      tag not in [nil, "div"] -> " · " <> tag
+      true -> ""
     end
   end
 
@@ -912,21 +909,14 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   end
 
   defp crumb_label(tree, id) do
-    case Tree.find(tree, id) do
-      nil ->
-        ""
+    node = Tree.find(tree, id)
+    mod = node && Components.get(node["type"])
 
-      node ->
-        case Components.get(node["type"]) do
-          nil ->
-            node["type"]
-
-          mod ->
-            if(node["props"]["tag"] not in [nil, "div"],
-              do: node["props"]["tag"],
-              else: mod.label()
-            )
-        end
+    cond do
+      node == nil -> ""
+      mod == nil -> node["type"]
+      node["props"]["tag"] in [nil, "div"] -> mod.label()
+      true -> node["props"]["tag"]
     end
   end
 

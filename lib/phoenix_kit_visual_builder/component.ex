@@ -80,7 +80,7 @@ defmodule PhoenixKitVisualBuilder.Component do
   @doc "Which parents it may be placed in: `:any` or a list of types."
   @callback parents() :: :any | [String.t()]
 
-  @doc "Document kinds (`\"page\"`, `\"email\"`, `\"fragment\"`) it may appear in: `:all` or a list."
+  @doc ~s|Document kinds ("page", "email", "fragment") it may appear in: `:all` or a list.|
   @callback kinds() :: :all | [String.t()]
 
   @doc "Props of a freshly inserted node."

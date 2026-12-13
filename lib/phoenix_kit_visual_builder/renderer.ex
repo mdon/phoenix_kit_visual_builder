@@ -125,15 +125,6 @@ defmodule PhoenixKitVisualBuilder.Renderer do
         base
 
       :editor ->
-        mod = Components.get(node["type"])
-        container? = mod != nil and mod.children() != :none
-
-        flags = [
-          if(container?, do: " data-vb-container", else: ""),
-          if(container? and node["children"] == [], do: " data-vb-empty", else: ""),
-          if(mod && mod.text_prop(), do: " data-vb-text", else: "")
-        ]
-
         [
           base,
           ~s( data-vb-id="),
@@ -141,9 +132,21 @@ defmodule PhoenixKitVisualBuilder.Renderer do
           ~s(" data-vb-type="),
           escape(node["type"]),
           ~s("),
-          flags
+          editor_flags(node, Components.get(node["type"]))
         ]
     end
+  end
+
+  defp editor_flags(_node, nil), do: []
+
+  defp editor_flags(node, mod) do
+    container? = mod.children() != :none
+
+    [
+      if(container?, do: " data-vb-container", else: ""),
+      if(container? and node["children"] == [], do: " data-vb-empty", else: ""),
+      if(mod.text_prop(), do: " data-vb-text", else: "")
+    ]
   end
 
   @doc "HTML-escapes text."

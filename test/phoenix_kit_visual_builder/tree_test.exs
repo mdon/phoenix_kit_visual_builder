@@ -122,6 +122,24 @@ defmodule PhoenixKitVisualBuilder.TreeTest do
       assert %{"root" => %{"type" => "root", "children" => []}} = Tree.normalize("garbage")
     end
 
+    test "a child its parent does not accept is dropped; unknown types are kept" do
+      doc =
+        Tree.normalize(%{
+          "root" => %{
+            "type" => "root",
+            "children" => [
+              %{"type" => "root", "children" => [%{"type" => "paragraph"}]},
+              %{"type" => "div", "children" => [%{"type" => "root"}, %{"type" => "x.card"}]},
+              %{"type" => "x.widget", "children" => [%{"type" => "paragraph"}]}
+            ]
+          }
+        })
+
+      assert [div, widget] = doc["root"]["children"]
+      assert [%{"type" => "x.card"}] = div["children"]
+      assert [%{"type" => "paragraph"}] = widget["children"]
+    end
+
     test "is stable on its own output" do
       doc = Templates.build("starter") |> Tree.normalize()
       assert Tree.normalize(doc) == doc

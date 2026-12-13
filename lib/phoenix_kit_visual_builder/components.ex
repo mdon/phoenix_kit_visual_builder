@@ -125,12 +125,7 @@ defmodule PhoenixKitVisualBuilder.Components do
             {mods, by_type}
 
           Map.has_key?(by_type, mod.type()) ->
-            if Map.get(by_type, mod.type()) != mod do
-              Logger.warning(
-                "[VisualBuilder] component type #{inspect(mod.type())} from #{inspect(mod)} is already registered by #{inspect(by_type[mod.type()])}; skipped"
-              )
-            end
-
+            warn_duplicate(mod, by_type[mod.type()])
             {mods, by_type}
 
           true ->
@@ -149,6 +144,14 @@ defmodule PhoenixKitVisualBuilder.Components do
 
     PhoenixKitVisualBuilder.Component in behaviours and function_exported?(mod, :render, 3) and
       function_exported?(mod, :type, 0)
+  end
+
+  defp warn_duplicate(same, same), do: :ok
+
+  defp warn_duplicate(mod, registered) do
+    Logger.warning(
+      "[VisualBuilder] component type #{inspect(mod.type())} from #{inspect(mod)} is already registered by #{inspect(registered)}; skipped"
+    )
   end
 
   defp contributed do

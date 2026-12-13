@@ -55,9 +55,10 @@ defmodule PhoenixKitVisualBuilder.Style do
   """
   @spec validate(String.t(), term()) :: {:ok, String.t()} | {:error, String.t()}
   def validate(prop, value) do
-    cond do
-      not StyleSchema.allowed_property?(prop) -> {:error, "unknown property"}
-      true -> with {:ok, value} <- validate_value(value), do: check_keywords(prop, value)
+    if StyleSchema.allowed_property?(prop) do
+      with {:ok, value} <- validate_value(value), do: check_keywords(prop, value)
+    else
+      {:error, "unknown property"}
     end
   end
 
@@ -224,20 +225,26 @@ defmodule PhoenixKitVisualBuilder.Style do
   def clean(styles) when is_map(styles) do
     for {bp, decls} <- styles, Breakpoints.valid?(bp), is_map(decls), reduce: %{} do
       acc ->
-        decls =
-          for {prop, value} <- decls, reduce: %{} do
-            inner ->
-              case validate(prop, value) do
-                {:ok, value} -> Map.put(inner, prop, value)
-                {:error, _} -> inner
-              end
-          end
-
+        decls = clean_declarations(decls)
         if decls == %{}, do: acc, else: Map.put(acc, bp, decls)
     end
   end
 
   def clean(_styles), do: %{}
+
+  defp clean_declarations(decls) do
+    for {prop, value} <- decls, reduce: %{} do
+      acc ->
+        case validate(prop, value) do
+          {:ok, value} -> Map.put(acc, prop, value)
+          {:error, _} -> acc
+        end
+    end
+  end
+
+  defp inherited(styles, bp, prop) do
+    if value = get_in(styles, [bp, prop]), do: {:inherited, bp, value}
+  end
 
   @doc """
   The value of every property at `breakpoint` after inheritance: the
@@ -261,12 +268,7 @@ defmodule PhoenixKitVisualBuilder.Style do
       nil ->
         breakpoint
         |> Breakpoints.ancestors()
-        |> Enum.find_value(:unset, fn bp ->
-          case get_in(styles, [bp, prop]) do
-            nil -> nil
-            value -> {:inherited, bp, value}
-          end
-        end)
+        |> Enum.find_value(:unset, &inherited(styles, &1, prop))
 
       value ->
         {:own, value}
@@ -290,8 +292,7 @@ defmodule PhoenixKitVisualBuilder.Style do
   """
   @spec stylesheet([{String.t(), styles()}]) :: String.t()
   def stylesheet(rules) do
-    Breakpoints.all()
-    |> Enum.map(fn bp ->
+    Enum.map_join(Breakpoints.all(), fn bp ->
       body =
         for {selector, styles} <- rules,
             decls = Map.get(styles, bp.key),
@@ -305,6 +306,5 @@ defmodule PhoenixKitVisualBuilder.Style do
         true -> "@media (max-width:#{bp.max_width}px){" <> body <> "}"
       end
     end)
-    |> Enum.join()
   end
 end

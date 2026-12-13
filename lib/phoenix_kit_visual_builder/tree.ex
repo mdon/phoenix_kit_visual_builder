@@ -303,17 +303,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
   # parent it lands in.
   defp place(doc, node, target_id, position) do
     target = find(doc, target_id)
-
-    {parent, index} =
-      case position do
-        :inside ->
-          {target, if(target, do: length(target["children"]))}
-
-        pos when pos in [:before, :after] ->
-          parent = target && parent(doc, target_id)
-          index = parent && Enum.find_index(parent["children"], &(&1["id"] == target_id))
-          {parent, index && if(pos == :after, do: index + 1, else: index)}
-      end
+    {parent, index} = landing(doc, target, position)
 
     cond do
       target == nil ->
@@ -337,6 +327,21 @@ defmodule PhoenixKitVisualBuilder.Tree do
            ["root"],
            &replace_node(&1, parent["id"], %{parent | "children" => children})
          )}
+    end
+  end
+
+  # The parent a node placed `position` to `target` lands in, and where.
+  defp landing(_doc, nil, _position), do: {nil, nil}
+  defp landing(_doc, target, :inside), do: {target, length(target["children"])}
+
+  defp landing(doc, target, position) do
+    case parent(doc, target["id"]) do
+      nil ->
+        {nil, nil}
+
+      parent ->
+        index = Enum.find_index(parent["children"], &(&1["id"] == target["id"]))
+        {parent, if(position == :after, do: index + 1, else: index)}
     end
   end
 
@@ -386,24 +391,12 @@ defmodule PhoenixKitVisualBuilder.Tree do
     type = if is_binary(node["type"]), do: node["type"], else: "div"
     id = node["id"]
     id = if valid_id?(id) and not MapSet.member?(seen, id), do: id, else: new_id()
-    seen = MapSet.put(seen, id)
-
-    props =
-      case Components.get(type) do
-        nil -> if is_map(node["props"]), do: node["props"], else: %{}
-        mod -> mod.cast_props(if is_map(node["props"]), do: node["props"], else: %{})
-      end
-
-    raw_children = if is_list(node["children"]), do: node["children"], else: []
-
-    raw_children =
-      if depth >= @max_depth or (Components.get(type) && not Components.container?(type)),
-        do: [],
-        else: raw_children
 
     {children, seen, count} =
-      Enum.reduce(raw_children, {[], seen, count + 1}, fn child, {acc, seen, count} ->
-        if count >= @max_nodes or not is_map(child) do
+      node
+      |> raw_children(type, depth)
+      |> Enum.reduce({[], MapSet.put(seen, id), count + 1}, fn child, {acc, seen, count} ->
+        if count >= @max_nodes do
           {acc, seen, count}
         else
           {child, seen, count} = normalize_node(child, depth + 1, seen, count)
@@ -414,10 +407,43 @@ defmodule PhoenixKitVisualBuilder.Tree do
     {%{
        "id" => id,
        "type" => type,
-       "props" => props,
+       "props" => normalize_props(type, node["props"]),
        "styles" => Style.clean(node["styles"]),
        "classes" => clean_classes(node["classes"]),
        "children" => Enum.reverse(children)
      }, seen, count}
+  end
+
+  defp normalize_props(type, props) do
+    props = if is_map(props), do: props, else: %{}
+
+    case Components.get(type) do
+      # Kept as stored for the day the component is installed again.
+      nil -> props
+      mod -> mod.cast_props(props)
+    end
+  end
+
+  # The children worth keeping: maps, within the depth limit, and each one
+  # a type the parent accepts (an unknown parent or child type is kept, so
+  # uninstalling a component loses nothing).
+  defp raw_children(node, type, depth) do
+    children = if is_list(node["children"]), do: node["children"], else: []
+
+    if depth >= @max_depth do
+      []
+    else
+      Enum.filter(children, &(is_map(&1) and child_allowed?(type, &1["type"])))
+    end
+  end
+
+  defp child_allowed?(parent_type, child_type) do
+    child_type = if is_binary(child_type), do: child_type, else: "div"
+
+    cond do
+      Components.get(parent_type) == nil -> true
+      Components.get(child_type) == nil -> Components.container?(parent_type)
+      true -> Components.accepts?(parent_type, child_type)
+    end
   end
 end
