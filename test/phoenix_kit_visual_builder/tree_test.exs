@@ -1,0 +1,130 @@
+defmodule PhoenixKitVisualBuilder.TreeTest do
+  use ExUnit.Case, async: true
+
+  alias PhoenixKitVisualBuilder.Templates
+  alias PhoenixKitVisualBuilder.Tree
+
+  setup do
+    doc = Tree.new_document()
+    {:ok, doc: doc, root: doc["root"]["id"]}
+  end
+
+  test "insert inside, before and after", %{doc: doc, root: root} do
+    {:ok, doc, div} = Tree.insert(doc, "div", root, :inside)
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", div, :inside)
+    {:ok, doc, h} = Tree.insert(doc, "heading", p, :before)
+    {:ok, doc, p2} = Tree.insert(doc, "paragraph", p, :after)
+
+    assert Enum.map(Tree.find(doc, div)["children"], & &1["id"]) == [h, p, p2]
+    assert Tree.path(doc, p2) == [root, div, p2]
+    assert Tree.parent(doc, p2)["id"] == div
+  end
+
+  test "the child policy is enforced", %{doc: doc, root: root} do
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", root, :inside)
+    assert {:error, "Paragraph cannot contain Div"} = Tree.insert(doc, "div", p, :inside)
+    assert {:error, "unknown component"} = Tree.insert(doc, "nope", root, :inside)
+    assert {:error, _} = Tree.insert(doc, "root", root, :inside)
+    assert {:error, _} = Tree.insert(doc, "div", root, :before)
+    assert {:error, "no such node"} = Tree.insert(doc, "div", "zzzzzzzz", :inside)
+  end
+
+  test "move, and a node cannot move into itself", %{doc: doc, root: root} do
+    {:ok, doc, a} = Tree.insert(doc, "div", root, :inside)
+    {:ok, doc, b} = Tree.insert(doc, "div", a, :inside)
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", root, :inside)
+
+    {:ok, moved} = Tree.move(doc, p, b, :inside)
+    assert Tree.path(moved, p) == [root, a, b, p]
+
+    assert {:error, "a node cannot move into itself"} = Tree.move(doc, a, b, :inside)
+    assert {:error, "a node cannot move into itself"} = Tree.move(doc, a, a, :after)
+    assert {:error, _} = Tree.move(doc, root, a, :inside)
+  end
+
+  test "delete takes the subtree; the root stays", %{doc: doc, root: root} do
+    {:ok, doc, a} = Tree.insert(doc, "div", root, :inside)
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", a, :inside)
+    {:ok, doc} = Tree.delete(doc, a)
+    assert Tree.find(doc, p) == nil
+    assert {:error, _} = Tree.delete(doc, root)
+  end
+
+  test "duplicate copies with fresh ids, right after the original", %{doc: doc, root: root} do
+    {:ok, doc, a} = Tree.insert(doc, "div", root, :inside)
+    {:ok, doc, _p} = Tree.insert(doc, "paragraph", a, :inside)
+    {:ok, doc, copy} = Tree.duplicate(doc, a)
+
+    assert Enum.map(doc["root"]["children"], & &1["id"]) == [a, copy]
+    ids = doc |> Tree.flatten() |> Enum.map(fn {n, _} -> n["id"] end)
+    assert length(ids) == length(Enum.uniq(ids))
+  end
+
+  test "props are cast by the component", %{doc: doc, root: root} do
+    {:ok, doc, h} = Tree.insert(doc, "heading", root, :inside)
+    {:ok, doc} = Tree.put_props(doc, h, %{"level" => "h9", "text" => "Hi\r\nthere", "evil" => 1})
+    assert Tree.find(doc, h)["props"] == %{"level" => "h2", "text" => "Hi\nthere"}
+  end
+
+  test "styles go through the checker", %{doc: doc, root: root} do
+    assert {:ok, doc} = Tree.put_style(doc, root, "mobile", "gap", "4px")
+    assert Tree.find(doc, root)["styles"]["mobile"] == %{"gap" => "4px"}
+    assert {:error, _} = Tree.put_style(doc, root, "base", "color", "red;}")
+  end
+
+  test "variables", %{doc: doc} do
+    {:ok, doc} = Tree.put_var(doc, "brand", "#123456")
+    assert doc["vars"] == %{"brand" => "#123456"}
+    assert {:error, _} = Tree.put_var(doc, "Bad Name", "1")
+    assert {:error, _} = Tree.put_var(doc, "x", "url(a)")
+    {:ok, doc} = Tree.put_var(doc, "brand", "")
+    assert doc["vars"] == %{}
+  end
+
+  describe "normalize/1" do
+    test "repairs ids, drops bad styles, keeps unknown components" do
+      dirty = %{
+        "root" => %{
+          "id" => "rootid1",
+          "type" => "root",
+          "children" => [
+            %{"id" => "same1", "type" => "paragraph", "props" => %{"text" => "a"}},
+            %{"id" => "same1", "type" => "paragraph", "props" => %{"text" => "b"}},
+            %{"id" => "BAD ID", "type" => "x.widget", "props" => %{"k" => 1}},
+            %{"type" => "heading", "styles" => %{"base" => %{"color" => "red;}"}}},
+            "junk"
+          ]
+        }
+      }
+
+      doc = Tree.normalize(dirty)
+      ids = doc |> Tree.flatten() |> Enum.map(fn {n, _} -> n["id"] end)
+      assert length(ids) == 5
+      assert length(Enum.uniq(ids)) == 5
+      assert Enum.all?(ids, &Tree.valid_id?/1)
+
+      [_, _, widget, heading] = doc["root"]["children"]
+      assert widget["type"] == "x.widget"
+      assert widget["props"] == %{"k" => 1}
+      assert heading["styles"] == %{}
+      assert heading["props"]["level"] == "h2"
+    end
+
+    test "a leaf loses children; a non-root top node is wrapped; garbage becomes a blank page" do
+      doc =
+        Tree.normalize(%{
+          "root" => %{"type" => "paragraph", "children" => [%{"type" => "div"}]}
+        })
+
+      assert doc["root"]["type"] == "root"
+      assert [%{"type" => "paragraph", "children" => []}] = doc["root"]["children"]
+
+      assert %{"root" => %{"type" => "root", "children" => []}} = Tree.normalize("garbage")
+    end
+
+    test "is stable on its own output" do
+      doc = Templates.build("starter") |> Tree.normalize()
+      assert Tree.normalize(doc) == doc
+    end
+  end
+end
