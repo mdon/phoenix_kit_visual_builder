@@ -615,6 +615,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // ── drag and drop ─────────────────────────────────────────────────
 
     pointerDownParent(e) {
+      // A new press: an escaped drag released outside the window is over.
+      this.escapedDrag = null;
       if (e.button !== 0) return;
       const handle = e.target.closest("[data-vb-drag]");
       if (!handle || !this.el.contains(handle)) return;
@@ -634,6 +636,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     pointerDownFrame(e) {
+      // A new press: an escaped drag released outside the window is over.
+      this.escapedDrag = null;
       if (e.button !== 0) return;
       const handle = e.target.closest && e.target.closest('.vb-ov-bar button[data-act="move"]');
       if (!handle || !this.selected) return;
