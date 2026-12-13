@@ -515,7 +515,9 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         } else {
           if (!commit) el.innerHTML = originalHtml;
           // A render that arrived meanwhile left this element alone: show it now.
-          if (this.renderSkipped && this.lastRender) this.render(this.lastRender);
+          if (this.renderSkipped && this.lastRender) {
+            this.render({ ...this.lastRender, selected: this.selected });
+          }
         }
         this.renderSkipped = false;
         this.drawSelection();
@@ -557,10 +559,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       const t = e.target;
       if (this.drag && e.key === "Escape") {
         e.preventDefault();
+        const pointerId = this.drag.pointerId;
         this.endDrag();
         // The button is still down: its release must not click what it
         // lands on (a palette button would add an element).
-        this.escapedDrag = true;
+        this.escapedDrag = pointerId;
         return;
       }
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
@@ -713,19 +716,20 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.drag = { ...pending, ghost, layerLine, target: null };
       // Capture lost without a release (the handle was patched away, say):
       // end the drag rather than leave the ghost behind.
-      this.onLostCapture = () => {
-        if (this.drag) this.endDrag();
+      this.onLostCapture = (e) => {
+        if (this.drag && e.pointerId === this.drag.pointerId) this.endDrag();
       };
       pending.handle.addEventListener("lostpointercapture", this.onLostCapture);
+      document.addEventListener("lostpointercapture", this.onLostCapture);
       if (this.doc) this.doc.body.classList.add("vb-dragging");
       this.bodyUserSelect = document.body.style.userSelect;
       document.body.style.userSelect = "none";
       this.setHover(null);
     },
 
-    pointerUp(_e, _fromFrame) {
-      if (this.escapedDrag) {
-        this.escapedDrag = false;
+    pointerUp(e, _fromFrame) {
+      if (this.escapedDrag != null && e.pointerId === this.escapedDrag) {
+        this.escapedDrag = null;
         this.suppressClick = true;
         setTimeout(() => (this.suppressClick = false), 0);
         return;
@@ -750,7 +754,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // The browser took the pointer (a touch scroll, a system gesture):
     // drop nothing.
     cancelPointer() {
-      this.escapedDrag = false;
+      this.escapedDrag = null;
       this.endDrag();
     },
 
@@ -759,6 +763,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       if (!this.drag) return;
       const { handle, pointerId } = this.drag;
       handle.removeEventListener("lostpointercapture", this.onLostCapture);
+      document.removeEventListener("lostpointercapture", this.onLostCapture);
       try {
         if (handle.hasPointerCapture && handle.hasPointerCapture(pointerId)) {
           handle.releasePointerCapture(pointerId);

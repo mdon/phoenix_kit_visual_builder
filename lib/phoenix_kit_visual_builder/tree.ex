@@ -165,11 +165,12 @@ defmodule PhoenixKitVisualBuilder.Tree do
           {:ok, doc(), String.t()} | {:error, String.t()}
   def insert_node(doc, node, target_id, position) when is_map(node) do
     case normalize(%{"root" => %{"type" => "root", "children" => [node]}}) do
+      # Normalising cuts what is too deep or too large: refuse rather than
+      # paste part of it.
       %{"root" => %{"children" => [clean]}} ->
-        clean = reid(clean)
-
-        with {:ok, doc} <- place(doc, clean, target_id, position),
-             do: {:ok, doc, clean["id"]}
+        if count_nodes(clean) < raw_count(node),
+          do: {:error, "this is too large or too deeply nested to paste"},
+          else: place_new(doc, reid(clean), target_id, position)
 
       _ ->
         {:error, "this cannot be placed here"}
@@ -323,6 +324,9 @@ defmodule PhoenixKitVisualBuilder.Tree do
 
   # Puts `node` relative to `target_id`, checking the child policy of the
   # parent it lands in.
+  defp place(_doc, _node, _target_id, position) when position not in [:inside, :before, :after],
+    do: {:error, "unknown position"}
+
   defp place(doc, node, target_id, position) do
     target = find(doc, target_id)
     {parent, index} = landing(doc, target, position)
@@ -380,6 +384,22 @@ defmodule PhoenixKitVisualBuilder.Tree do
 
   defp count_nodes(node), do: 1 + Enum.reduce(node["children"], 0, &(count_nodes(&1) + &2))
 
+  defp place_new(doc, node, target_id, position) do
+    with {:ok, doc} <- place(doc, node, target_id, position), do: {:ok, doc, node["id"]}
+  end
+
+  # Map nodes in an untrusted subtree, stopping once past the size limit.
+  defp raw_count(node), do: raw_count(node, 0)
+
+  defp raw_count(_node, acc) when acc > @max_nodes, do: acc
+
+  defp raw_count(node, acc) when is_map(node) do
+    children = if is_list(node["children"]), do: node["children"], else: []
+    Enum.reduce(children, acc + 1, &raw_count/2)
+  end
+
+  defp raw_count(_node, acc), do: acc
+
   defp height(node), do: 1 + Enum.reduce(node["children"], 0, &max(height(&1), &2))
 
   # ── normalising ─────────────────────────────────────────────────────
@@ -416,9 +436,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
   defp clean_classes(_classes), do: []
 
   defp normalize_node(node, depth, seen, count) when is_map(node) do
-    type =
-      if is_binary(node["type"]) and byte_size(node["type"]) <= 80, do: node["type"], else: "div"
-
+    type = node_type(node["type"])
     id = node["id"]
     id = if valid_id?(id) and not MapSet.member?(seen, id), do: id, else: new_id()
 
@@ -468,8 +486,12 @@ defmodule PhoenixKitVisualBuilder.Tree do
     end
   end
 
+  # A type as normalize keeps it: a string of sensible length, else "div".
+  defp node_type(type) when is_binary(type) and byte_size(type) <= 80, do: type
+  defp node_type(_type), do: "div"
+
   defp child_allowed?(parent_type, child_type) do
-    child_type = if is_binary(child_type), do: child_type, else: "div"
+    child_type = node_type(child_type)
 
     cond do
       Components.get(parent_type) == nil -> true

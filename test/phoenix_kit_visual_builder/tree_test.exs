@@ -106,6 +106,30 @@ defmodule PhoenixKitVisualBuilder.TreeTest do
     assert {:ok, _, _} = Tree.insert_node(doc, %{"type" => "div"}, root, :inside)
   end
 
+  test "a paste normalize would have to cut is refused whole; a bad position is refused",
+       %{doc: doc, root: root} do
+    chain =
+      Enum.reduce(
+        1..41,
+        %{"type" => "paragraph"},
+        &%{"type" => "div", "id" => "d#{&1}x", "children" => [&2]}
+      )
+
+    assert {:error, "this is too large or too deeply nested to paste"} =
+             Tree.insert_node(doc, chain, root, :inside)
+
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", root, :inside)
+
+    assert {:error, "unknown position"} =
+             Tree.insert_node(doc, %{"type" => "heading"}, p, :beside)
+  end
+
+  test "text cut at the limit does not keep a trailing newline", %{doc: doc, root: root} do
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", root, :inside)
+    {:ok, doc} = Tree.put_props(doc, p, %{"text" => String.duplicate("a", 19_999) <> "\nZ"})
+    refute String.ends_with?(Tree.find(doc, p)["props"]["text"], "\n")
+  end
+
   test "nesting deeper than normalize keeps is refused", %{doc: doc, root: root} do
     {doc, deepest} =
       Enum.reduce(1..40, {doc, root}, fn _, {doc, parent} ->

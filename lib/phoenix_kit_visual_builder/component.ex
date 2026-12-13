@@ -177,8 +177,8 @@ defmodule PhoenixKitVisualBuilder.Component do
     {:ok,
      value
      |> String.replace("\r\n", "\n")
-     |> String.trim_trailing("\n")
-     |> String.slice(0, @max_text)}
+     |> String.slice(0, @max_text)
+     |> String.trim_trailing("\n")}
   end
 
   defp cast_field(_field, _value), do: :error
