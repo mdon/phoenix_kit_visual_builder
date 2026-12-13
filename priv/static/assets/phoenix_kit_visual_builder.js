@@ -352,7 +352,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       });
       this.wrap.style.width = Math.round(width * scale) + "px";
       this.wrap.style.height = availH + "px";
-      this.wrap.title = scale < 1 ? width + "px at " + Math.round(scale * 100) + "%" : width + "px";
+      const label = scale < 1 ? width + "px · " + Math.round(scale * 100) + "%" : width + "px";
+      this.wrap.title = label;
+      const zoom = this.el.querySelector("#vb-zoom");
+      if (zoom) zoom.textContent = label;
       this.drawSelection();
     },
 
@@ -416,10 +419,18 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       }
       const r = this.rectOf(el);
       this.place(this.hoverBox, r);
+      const left = r.left;
+      const top = Math.max(this.win.scrollY, r.top - 16);
+      // Where the selection's bar already sits, its label would be covered:
+      // show the outline only.
+      const bar = this.bar.style.display !== "none" && this.bar.getBoundingClientRect();
+      const barTop = bar && bar.top + this.win.scrollY;
+      const barLeft = bar && bar.left + this.win.scrollX;
+      const clash = bar && Math.abs(barTop - top) < 20 && left < barLeft + bar.width && left + 120 > barLeft;
       this.hoverTag.textContent = this.typeLabel(el);
-      this.hoverTag.style.display = "block";
-      this.hoverTag.style.left = r.left + "px";
-      this.hoverTag.style.top = Math.max(this.win.scrollY, r.top - 16) + "px";
+      this.hoverTag.style.display = clash ? "none" : "block";
+      this.hoverTag.style.left = left + "px";
+      this.hoverTag.style.top = top + "px";
     },
 
     revealLayer(id) {

@@ -190,8 +190,45 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLiveTest do
     html = view |> form("#vb-var-new", var: %{name: "x", value: "url(a)"}) |> render_submit()
     assert html =~ "url() is not allowed"
 
+    # Typing only validates; saving is explicit.
     view |> form("#vb-meta", meta: %{title: "Renamed", slug: "renamed"}) |> render_change()
+    refute Documents.get_document(doc.uuid).slug == "renamed"
+
+    view |> form("#vb-meta", meta: %{title: "Renamed", slug: "renamed"}) |> render_submit()
     assert Documents.get_document(doc.uuid).slug == "renamed"
+  end
+
+  test "malformed events are ignored, and overwrite needs a conflict", %{view: view, root: root} do
+    for {event, params} <- [
+          {"text_edit", %{"id" => root, "text" => 1}},
+          {"tab", %{"tab" => "layout"}},
+          {"select", %{}},
+          {"drop", %{"target" => root}},
+          {"var_add", %{"var" => %{"name" => 1, "value" => "x"}}},
+          {"var_change", %{"var" => []}},
+          {"meta", %{"meta" => []}},
+          {"nonsense", %{}},
+          {"overwrite", %{}},
+          {"duplicate", %{}}
+        ] do
+      render_hook(view, event, params)
+    end
+
+    assert Process.alive?(view.pid)
+    assert tree(view)["root"]["children"] == []
+    assert render(view) =~ "vb-editor"
+  end
+
+  test "an edit still waiting for autosave is saved when the editor closes", %{
+    view: view,
+    doc: doc
+  } do
+    render_click(view, "add", %{"type" => "heading"})
+    Process.flag(:trap_exit, true)
+    ref = Process.monitor(view.pid)
+    GenServer.stop(view.pid, {:shutdown, :closed})
+    assert_receive {:DOWN, ^ref, _, _, _}
+    assert [%{"type" => "heading"}] = Documents.get_document(doc.uuid).draft["root"]["children"]
   end
 
   test "an unknown document goes back to the list", %{conn: conn} do

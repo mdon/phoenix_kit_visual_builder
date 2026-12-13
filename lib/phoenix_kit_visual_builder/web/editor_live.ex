@@ -48,6 +48,10 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
          |> push_navigate(to: Paths.index())}
 
       doc ->
+        # So terminate/2 runs when the tab closes or the user navigates
+        # away, and can save an edit still inside the autosave delay.
+        if connected?(socket), do: Process.flag(:trap_exit, true)
+
         {:ok,
          socket
          |> assign(
@@ -131,6 +135,13 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     do: {:noreply, save_now(socket)}
 
   def handle_info({:autosave, _stale_ref}, socket), do: {:noreply, socket}
+  def handle_info({:EXIT, _pid, _reason}, socket), do: {:noreply, socket}
+
+  @impl true
+  def terminate(_reason, socket) do
+    if socket.assigns[:save_state] == :unsaved, do: save_now(socket)
+    :ok
+  end
 
   defp save_now(%{assigns: %{save_state: state}} = socket) when state in [:saved, :conflict],
     do: socket
@@ -243,7 +254,11 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   def handle_event("duplicate", params, socket) do
     id = params["id"] || socket.assigns.selected
-    {:noreply, apply_change(socket, Tree.duplicate(socket.assigns.tree, id))}
+    tree = socket.assigns.tree
+
+    if id == tree["root"]["id"],
+      do: {:noreply, socket},
+      else: {:noreply, apply_change(socket, Tree.duplicate(tree, id))}
   end
 
   def handle_event("undo", _params, socket) do
@@ -350,6 +365,10 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     {:noreply, push_navigate(socket, to: Paths.edit(socket.assigns.doc.uuid))}
   end
 
+  def handle_event("overwrite", _params, %{assigns: %{save_state: state}} = socket)
+      when state != :conflict,
+      do: {:noreply, socket}
+
   def handle_event("overwrite", _params, socket) do
     case Documents.get_document(socket.assigns.doc.uuid) do
       nil ->
@@ -451,11 +470,12 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     {:noreply, apply_change(socket, Tree.replace_styles(tree, id, bp, %{}))}
   end
 
-  def handle_event("var_change", %{"var" => params}, socket) do
+  def handle_event("var_change", %{"var" => params}, socket) when is_map(params) do
     {:noreply, assign(socket, new_var: params)}
   end
 
-  def handle_event("var_add", %{"var" => %{"name" => name, "value" => value}}, socket) do
+  def handle_event("var_add", %{"var" => %{"name" => name, "value" => value}}, socket)
+      when is_binary(name) and is_binary(value) do
     name = name |> String.trim() |> String.trim_leading("--vb-") |> String.trim_leading("--")
 
     case Tree.put_var(socket.assigns.tree, name, value) do
@@ -485,11 +505,21 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     {:noreply, apply_change(socket, Tree.put_var(socket.assigns.tree, name, nil))}
   end
 
-  def handle_event("meta", %{"meta" => params}, socket) do
+  def handle_event("meta_validate", %{"meta" => params}, socket) when is_map(params) do
+    changeset =
+      socket.assigns.doc
+      |> Documents.change_meta(params)
+      |> Map.put(:action, :validate)
+
+    {:noreply, assign(socket, meta_form: to_form(changeset, as: :meta))}
+  end
+
+  def handle_event("meta", %{"meta" => params}, socket) when is_map(params) do
     case Documents.update_meta(socket.assigns.doc, params, actor(socket)) do
       {:ok, doc} ->
         {:noreply,
-         assign(socket,
+         socket
+         |> assign(
            doc: %{
              socket.assigns.doc
              | title: doc.title,
@@ -499,13 +529,17 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
            page_heading: doc.title,
            page_title: gettext("Edit %{title}", title: doc.title),
            meta_form: to_form(Documents.change_meta(doc), as: :meta)
-         )}
+         )
+         |> put_flash(:info, gettext("Page settings saved."))}
 
       {:error, changeset} ->
         {:noreply,
          assign(socket, meta_form: to_form(Map.put(changeset, :action, :validate), as: :meta))}
     end
   end
+
+  # A malformed or unknown event leaves the editor as it is.
+  def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   defp set_style(socket, prop, value) do
     %{tree: tree, selected: id, breakpoint: bp} = socket.assigns
@@ -528,6 +562,11 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   # ── render ──────────────────────────────────────────────────────────
 
   @impl true
+  # The editor opens over the whole window, like other page builders; the
+  # toolbar button swaps between that and a panel inside the admin layout.
+  @fullscreen "fixed inset-0 z-[100] h-dvh"
+  @windowed "border border-base-300 rounded-box h-[calc(100dvh_-_9rem)] min-h-[32rem]"
+
   def render(assigns) do
     selected = Tree.find(assigns.tree, assigns.selected) || assigns.tree["root"]
     parent = Tree.parent(assigns.tree, selected["id"])
@@ -538,7 +577,9 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         node: selected,
         node_mod: mod,
         parent_node: parent,
-        path: Tree.path(assigns.tree, selected["id"])
+        path: Tree.path(assigns.tree, selected["id"]),
+        fullscreen: @fullscreen,
+        windowed: @windowed
       )
 
     ~H"""
@@ -547,7 +588,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       phx-hook="VisualBuilderEditor"
       data-breakpoint={@breakpoint}
       data-frames={Jason.encode!(Map.new(Breakpoints.all(), &{&1.key, &1.frame}))}
-      class="vb-editor flex flex-col bg-base-200 border border-base-300 rounded-box overflow-hidden h-[calc(100dvh-9rem)] min-h-[32rem]"
+      class={["vb-editor flex flex-col bg-base-200 overflow-hidden", @fullscreen]}
     >
       <.toolbar
         doc={@doc}
@@ -556,6 +597,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         can_undo={@past != []}
         can_redo={@future != []}
         revision={@revision}
+        fullscreen={@fullscreen}
+        windowed={@windowed}
       />
 
       <div
@@ -650,6 +693,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   attr(:can_undo, :boolean, required: true)
   attr(:can_redo, :boolean, required: true)
   attr(:revision, :integer, required: true)
+  attr(:fullscreen, :string, required: true)
+  attr(:windowed, :string, required: true)
 
   defp toolbar(assigns) do
     ~H"""
@@ -742,7 +787,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           type="button"
           class="btn btn-ghost btn-sm btn-square"
           id="vb-fullscreen"
-          phx-click={JS.toggle_class("fixed inset-0 z-[100] h-dvh! min-h-0! rounded-none! border-0!", to: "#vb-editor")}
+          phx-click={JS.toggle_class(@fullscreen <> " " <> @windowed, to: "#vb-editor")}
           title={gettext("Full screen")}
           aria-label={gettext("Full screen")}
         >
@@ -883,14 +928,18 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   defp breadcrumb(assigns) do
     ~H"""
-    <nav class="flex items-center gap-1 px-3 py-1 text-xs bg-base-100 border-b border-base-300 overflow-x-auto whitespace-nowrap" aria-label={gettext("Selected element")}>
-      <%= for {id, index} <- Enum.with_index(@path) do %>
-        <span :if={index > 0} class="opacity-40">/</span>
-        <button type="button" class="link link-hover" phx-click="select" phx-value-id={id}>
-          {crumb_label(@tree, id)}
-        </button>
-      <% end %>
-    </nav>
+    <div class="flex items-center gap-2 px-3 py-1 text-xs bg-base-100 border-b border-base-300">
+      <nav class="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto whitespace-nowrap" aria-label={gettext("Selected element")}>
+        <%= for {id, index} <- Enum.with_index(@path) do %>
+          <span :if={index > 0} class="opacity-40">/</span>
+          <button type="button" class="link link-hover" phx-click="select" phx-value-id={id}>
+            {crumb_label(@tree, id)}
+          </button>
+        <% end %>
+      </nav>
+      <%!-- Filled by the hook: the canvas width and zoom. --%>
+      <span id="vb-zoom" phx-update="ignore" class="shrink-0 tabular-nums text-base-content/60"></span>
+    </div>
     """
   end
 
@@ -1044,6 +1093,12 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     """
   end
 
+  # Clicking the option already set here clears it; any other sets it.
+  # (The button's own `value`, not phx-value-value: LiveView sends a
+  # clicked element's value and it would override the phx-value.)
+  defp choice_value({:own, option}, option), do: ""
+  defp choice_value(_source, option), do: option
+
   attr(:control, :map, required: true)
   attr(:styles, :map, required: true)
   attr(:breakpoint, :string, required: true)
@@ -1126,12 +1181,6 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     </div>
     """
   end
-
-  # Clicking the option already set here clears it; any other sets it.
-  # (The button's own `value`, not phx-value-value: LiveView sends a
-  # clicked element's value and it would override the phx-value.)
-  defp choice_value({:own, option}, option), do: ""
-  defp choice_value(_source, option), do: option
 
   defp control(%{control: %{kind: :select}} = assigns) do
     assigns =
@@ -1304,7 +1353,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   defp page_tab(assigns) do
     ~H"""
     <div class="p-3 flex flex-col gap-5">
-      <.form for={@meta_form} id="vb-meta" phx-change="meta" class="flex flex-col gap-3" phx-submit="noop">
+      <.form for={@meta_form} id="vb-meta" phx-change="meta_validate" phx-submit="meta" class="flex flex-col gap-3">
         <div class="text-xs font-semibold uppercase tracking-wide text-base-content/60">{gettext("Page")}</div>
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium">{gettext("Title")}</span>
@@ -1322,7 +1371,15 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium">{gettext("Description (for search engines)")}</span>
           <textarea name={@meta_form[:description].name} class="textarea textarea-sm w-full" rows="3" phx-debounce="600">{@meta_form[:description].value}</textarea>
+          <span :for={{msg, _} <- @meta_form[:description].errors} class="text-error text-xs">{msg}</span>
         </label>
+        <p
+          :if={@doc.published && @meta_form[:slug].value not in [nil, @doc.slug]}
+          class="text-xs text-warning"
+        >
+          {gettext("Saving moves the live page to the new address; the old one stops working.")}
+        </p>
+        <button type="submit" class="btn btn-sm btn-outline self-start">{gettext("Save page settings")}</button>
       </.form>
 
       <div class="flex flex-col gap-2">
