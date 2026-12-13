@@ -32,6 +32,21 @@ defmodule PhoenixKitVisualBuilder.Web.PageControllerTest do
     assert_error_sent(404, fn -> get(conn, "/pages/#{doc.slug}") end)
   end
 
+  test "only documents of kind page are served", %{conn: conn} do
+    {:ok, mail} = Documents.create_document(%{"title" => "Mail", "kind" => "email"})
+    {:ok, _} = Documents.publish(mail.uuid, 1)
+    assert_error_sent(404, fn -> get(conn, "/pages/#{mail.slug}") end)
+
+    :ok = Documents.set_front_page(mail.uuid)
+    assert Documents.front_page() == nil
+  end
+
+  test "the draft preview is off while the module is off", %{conn: conn, doc: doc} do
+    PhoenixKitVisualBuilder.disable_system()
+    allowed = put_test_scope(conn, fake_scope())
+    assert_error_sent(404, fn -> get(allowed, "/admin/visual-builder/#{doc.uuid}/preview") end)
+  end
+
   test "the draft preview needs the module's permission", %{conn: conn, doc: doc} do
     assert_error_sent(404, fn -> get(conn, "/admin/visual-builder/#{doc.uuid}/preview") end)
 

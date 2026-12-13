@@ -304,25 +304,11 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   def handle_event("paste", %{"node" => node}, socket) when is_map(node) do
     tree = socket.assigns.tree
-    %{"root" => node} = Tree.normalize(%{"root" => %{"type" => "root", "children" => [node]}})
+    target = Tree.find(tree, socket.assigns.selected) || tree["root"]
+    type = if is_binary(node["type"]), do: node["type"], else: "div"
+    position = if Components.accepts?(target["type"], type), do: :inside, else: :after
 
-    case node["children"] do
-      [pasted] ->
-        pasted = Tree.reid(pasted)
-        target = Tree.find(tree, socket.assigns.selected) || tree["root"]
-
-        position =
-          if Components.accepts?(target["type"], pasted["type"]), do: :inside, else: :after
-
-        result =
-          with {:ok, tree} <- Tree.insert_node(tree, pasted, target["id"], position),
-               do: {:ok, tree, pasted["id"]}
-
-        {:noreply, apply_change(socket, result)}
-
-      _ ->
-        {:noreply, socket}
-    end
+    {:noreply, apply_change(socket, Tree.insert_node(tree, node, target["id"], position))}
   end
 
   def handle_event("paste", _params, socket), do: {:noreply, socket}
@@ -1131,7 +1117,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           class={["btn btn-xs", choice_class(@source, option)]}
           phx-click="style_set"
           phx-value-prop={@control.prop}
-          phx-value-value={if match?({:own, ^option}, @source), do: "", else: option}
+          value={choice_value(@source, option)}
           aria-pressed={to_string(current_value(@source) == option)}
         >
           {option}
@@ -1140,6 +1126,12 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     </div>
     """
   end
+
+  # Clicking the option already set here clears it; any other sets it.
+  # (The button's own `value`, not phx-value-value: LiveView sends a
+  # clicked element's value and it would override the phx-value.)
+  defp choice_value({:own, option}, option), do: ""
+  defp choice_value(_source, option), do: option
 
   defp control(%{control: %{kind: :select}} = assigns) do
     assigns =

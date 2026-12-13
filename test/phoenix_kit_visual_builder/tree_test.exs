@@ -81,6 +81,56 @@ defmodule PhoenixKitVisualBuilder.TreeTest do
     assert doc["vars"] == %{}
   end
 
+  test "insert_node cleans an untrusted node and gives it fresh ids", %{doc: doc, root: root} do
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", root, :inside)
+
+    evil = %{
+      "id" => p,
+      "type" => "div",
+      "props" => %{"tag" => "h1 onload=alert(1)"},
+      "styles" => %{"base" => %{"display" => "block}</style>"}},
+      "children" => [%{"id" => p, "type" => "heading", "props" => %{"level" => "h1 x"}}]
+    }
+
+    {:ok, doc, id} = Tree.insert_node(doc, evil, root, :inside)
+    node = Tree.find(doc, id)
+    refute id == p
+    assert node["props"]["tag"] == "div"
+    assert node["styles"] == %{}
+    assert [%{"props" => %{"level" => "h2"}} = child] = node["children"]
+    refute child["id"] == p
+    assert Tree.find(doc, p)["type"] == "paragraph"
+
+    assert {:error, _} = Tree.insert_node(doc, "nope", root, :inside)
+    # No "children" key: repaired, not a crash later.
+    assert {:ok, _, _} = Tree.insert_node(doc, %{"type" => "div"}, root, :inside)
+  end
+
+  test "nesting deeper than normalize keeps is refused", %{doc: doc, root: root} do
+    {doc, deepest} =
+      Enum.reduce(1..40, {doc, root}, fn _, {doc, parent} ->
+        {:ok, doc, id} = Tree.insert(doc, "div", parent, :inside)
+        {doc, id}
+      end)
+
+    assert {:error, "elements cannot be nested more than 40 deep"} =
+             Tree.insert(doc, "paragraph", deepest, :inside)
+
+    assert {:ok, _, _} = Tree.insert(doc, "paragraph", deepest, :after)
+  end
+
+  test "malformed props and styles are errors, not crashes", %{doc: doc, root: root} do
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", root, :inside)
+    assert {:error, _} = Tree.put_props(doc, p, [%{"text" => "x"}])
+    assert {:error, _} = Tree.replace_styles(doc, p, "base", ["margin", "0"])
+  end
+
+  test "trailing line breaks are dropped from text", %{doc: doc, root: root} do
+    {:ok, doc, p} = Tree.insert(doc, "paragraph", root, :inside)
+    {:ok, doc} = Tree.put_props(doc, p, %{"text" => "a\n\nb\n\n"})
+    assert Tree.find(doc, p)["props"]["text"] == "a\n\nb"
+  end
+
   describe "normalize/1" do
     test "repairs ids, drops bad styles, keeps unknown components" do
       dirty = %{

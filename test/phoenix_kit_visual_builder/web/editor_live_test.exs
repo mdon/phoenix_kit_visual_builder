@@ -135,6 +135,22 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLiveTest do
     assert Tree.find(tree(view), root)["styles"]["base"]["display"] == "grid"
   end
 
+  test "a choice chip sets its own value, and clicking the set one clears it", %{view: view} do
+    render_click(view, "add", %{"type" => "div"})
+    [div] = tree(view)["root"]["children"]
+    assert div["styles"]["base"]["flex-direction"] == "column"
+
+    chip = ~s|button[phx-value-prop="flex-direction"][aria-pressed]:not([aria-pressed="true"])|
+    view |> element(chip, "row-reverse") |> render_click()
+    assert Tree.find(tree(view), div["id"])["styles"]["base"]["flex-direction"] == "row-reverse"
+
+    view
+    |> element(~s|button[phx-value-prop="flex-direction"][aria-pressed="true"]|)
+    |> render_click()
+
+    refute Map.has_key?(Tree.find(tree(view), div["id"])["styles"]["base"], "flex-direction")
+  end
+
   test "copy and paste a node through the client", %{view: view} do
     render_click(view, "add", %{"type" => "heading"})
     [h] = tree(view)["root"]["children"]

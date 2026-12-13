@@ -50,11 +50,11 @@ defmodule PhoenixKitVisualBuilder.Documents do
     end
   end
 
-  @doc "The published document with `slug`, or `nil`."
+  @doc "The published page (kind `\"page\"`) with `slug`, or `nil`."
   @spec get_published_by_slug(term()) :: Document.t() | nil
   def get_published_by_slug(slug) when is_binary(slug) do
     Document
-    |> where([d], d.slug == ^slug and not is_nil(d.published))
+    |> where([d], d.slug == ^slug and d.kind == "page" and not is_nil(d.published))
     |> repo().one()
     |> normalize()
   end
@@ -218,7 +218,8 @@ defmodule PhoenixKitVisualBuilder.Documents do
   @doc "Deletes a document; if it was the front page, the front page is cleared."
   @spec delete_document(Document.t(), String.t() | nil) :: {:ok, Document.t()} | {:error, term()}
   def delete_document(%Document{} = doc, actor_uuid \\ nil) do
-    with {:ok, deleted} <- repo().delete(doc) do
+    # Gone already (another admin deleted it): an error, not a crash.
+    with {:ok, deleted} <- repo().delete(doc, stale_error_field: :uuid) do
       if front_page_uuid() == doc.uuid, do: set_front_page(nil)
       log("visual_builder.document_deleted", deleted, actor_uuid)
       {:ok, deleted}
@@ -247,7 +248,7 @@ defmodule PhoenixKitVisualBuilder.Documents do
     end
   end
 
-  @doc "The front page document, only while it exists and is published."
+  @doc "The front page document, only while it exists, is a page and is published."
   @spec front_page() :: Document.t() | nil
   def front_page do
     case front_page_uuid() do
@@ -256,7 +257,7 @@ defmodule PhoenixKitVisualBuilder.Documents do
 
       uuid ->
         case get_document(uuid) do
-          %Document{published: published} = doc when not is_nil(published) -> doc
+          %Document{kind: "page", published: published} = doc when not is_nil(published) -> doc
           _ -> nil
         end
     end

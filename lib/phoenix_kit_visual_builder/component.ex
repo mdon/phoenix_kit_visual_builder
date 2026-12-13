@@ -172,7 +172,13 @@ defmodule PhoenixKitVisualBuilder.Component do
   end
 
   defp cast_field(%{kind: kind}, value) when kind in [:text, :textarea] and is_binary(value) do
-    {:ok, value |> String.replace("\r\n", "\n") |> String.slice(0, @max_text)}
+    # Trailing line breaks are dropped: they render as nothing, and the
+    # canvas's inline editor cannot keep them either.
+    {:ok,
+     value
+     |> String.replace("\r\n", "\n")
+     |> String.trim_trailing("\n")
+     |> String.slice(0, @max_text)}
   end
 
   defp cast_field(_field, _value), do: :error

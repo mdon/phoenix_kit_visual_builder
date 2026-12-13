@@ -54,7 +54,7 @@ defmodule PhoenixKitVisualBuilder.Web.IndexLive do
     {:noreply, assign(socket, show_new: not socket.assigns.show_new)}
   end
 
-  def handle_event("validate_new", %{"document" => params}, socket) do
+  def handle_event("validate_new", %{"document" => params}, socket) when is_map(params) do
     # The address follows the title until it is edited by hand.
     auto = Documents.slugify(params["title"] || "")
 
@@ -74,7 +74,7 @@ defmodule PhoenixKitVisualBuilder.Web.IndexLive do
      assign(socket, new_form: to_form(changeset, as: :document), new_template: params["template"])}
   end
 
-  def handle_event("create", %{"document" => params}, socket) do
+  def handle_event("create", %{"document" => params}, socket) when is_map(params) do
     case Documents.create_document(params, actor(socket)) do
       {:ok, doc} ->
         {:noreply, push_navigate(socket, to: Paths.edit(doc.uuid))}
@@ -90,20 +90,25 @@ defmodule PhoenixKitVisualBuilder.Web.IndexLive do
         {:noreply,
          put_flash(socket, :error, gettext("Publish the page before making it the front page."))}
 
-      %{} ->
-        :ok = Documents.set_front_page(uuid)
-        {:noreply, socket |> put_flash(:info, gettext("Front page set.")) |> load()}
+      %{kind: "page"} ->
+        {:noreply,
+         socket
+         |> settings_result(Documents.set_front_page(uuid), gettext("Front page set."))
+         |> load()}
 
-      nil ->
+      _ ->
         {:noreply, load(socket)}
     end
   end
 
   def handle_event("clear_front", _params, socket) do
-    :ok = Documents.set_front_page(nil)
-
     {:noreply,
-     socket |> put_flash(:info, gettext("The site's own front page is back.")) |> load()}
+     socket
+     |> settings_result(
+       Documents.set_front_page(nil),
+       gettext("The site's own front page is back.")
+     )
+     |> load()}
   end
 
   def handle_event("delete", %{"uuid" => uuid}, socket) do
@@ -112,10 +117,24 @@ defmodule PhoenixKitVisualBuilder.Web.IndexLive do
         {:noreply, load(socket)}
 
       doc ->
-        {:ok, _} = Documents.delete_document(doc, actor(socket))
-        {:noreply, socket |> put_flash(:info, gettext("Page deleted.")) |> load()}
+        case Documents.delete_document(doc, actor(socket)) do
+          {:ok, _} ->
+            {:noreply, socket |> put_flash(:info, gettext("Page deleted.")) |> load()}
+
+          {:error, _} ->
+            {:noreply,
+             socket |> put_flash(:error, gettext("Could not delete the page.")) |> load()}
+        end
     end
   end
+
+  # Anything else (a malformed event) is ignored.
+  def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp settings_result(socket, :ok, message), do: put_flash(socket, :info, message)
+
+  defp settings_result(socket, {:error, _}, _message),
+    do: put_flash(socket, :error, gettext("The setting could not be saved."))
 
   @impl true
   def render(assigns) do

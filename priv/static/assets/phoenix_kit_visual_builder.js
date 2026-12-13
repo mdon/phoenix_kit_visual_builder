@@ -186,6 +186,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.onKey = (e) => this.handleKey(e, document);
       this.onPointerMove = (e) => this.pointerMove(e, false);
       this.onPointerUp = (e) => this.pointerUp(e, false);
+      this.onPointerCancel = () => this.cancelPointer();
       this.onPointerDown = (e) => this.pointerDownParent(e);
       this.onClickCapture = (e) => {
         if (this.suppressClick) {
@@ -200,7 +201,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.el.addEventListener("click", this.onClickCapture, true);
       window.addEventListener("pointermove", this.onPointerMove);
       window.addEventListener("pointerup", this.onPointerUp);
-      window.addEventListener("pointercancel", this.onPointerUp);
+      window.addEventListener("pointercancel", this.onPointerCancel);
 
       this.handleEvent("vb:render", (payload) => this.render(payload));
       this.handleEvent("vb:select", ({ id }) => {
@@ -233,7 +234,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       window.removeEventListener("keydown", this.onKey);
       window.removeEventListener("pointermove", this.onPointerMove);
       window.removeEventListener("pointerup", this.onPointerUp);
-      window.removeEventListener("pointercancel", this.onPointerUp);
+      window.removeEventListener("pointercancel", this.onPointerCancel);
       if (this.resizeObserver) this.resizeObserver.disconnect();
       if (this.areaObserver) this.areaObserver.disconnect();
       this.endDrag();
@@ -286,7 +287,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       doc.addEventListener("pointerdown", (e) => this.pointerDownFrame(e));
       doc.addEventListener("pointermove", (e) => this.pointerMove(e, true));
       doc.addEventListener("pointerup", (e) => this.pointerUp(e, true));
-      doc.addEventListener("pointercancel", (e) => this.pointerUp(e, true));
+      doc.addEventListener("pointercancel", () => this.cancelPointer());
       win.addEventListener("scroll", () => this.drawSelection(), { passive: true });
       win.addEventListener("resize", () => this.drawSelection());
 
@@ -307,12 +308,22 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         return;
       }
 
+      this.lastRender = { html, css, selected };
       this.contentSheet.replaceSync(css);
       const tpl = this.doc.createElement("template");
       tpl.innerHTML = html;
-      morphChildren(this.rootEl, tpl.content, this.editing);
+      const editing = this.editing;
+      const draft = editing && plainText(editing);
+      morphChildren(this.rootEl, tpl.content, editing);
 
-      if (this.editing && !this.editing.isConnected) this.editing = null;
+      if (editing && !editing.isConnected) {
+        // The render replaced the element being edited (it moved, say):
+        // keep the typing rather than lose it with the old element.
+        this.editing = null;
+        if (this.editingDone) this.editingDone(draft);
+      } else if (editing) {
+        this.renderSkipped = true;
+      }
       if (this.hovered && !this.hovered.isConnected) this.hovered = null;
       this.selected = selected;
       this.drawSelection();
@@ -457,6 +468,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
 
     startEditing(el) {
       this.editing = el;
+      this.renderSkipped = false;
       const original = plainText(el);
       const originalHtml = el.innerHTML;
       const id = el.getAttribute("data-vb-id");
@@ -484,13 +496,27 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         el.removeAttribute("contenteditable");
         el.removeAttribute("data-vb-editing");
         this.editing = null;
+        this.editingDone = null;
         const text = plainText(el);
         if (commit && text !== original) {
+          // The server answers with a render that includes this text.
           this.pushEvent("text_edit", { id, text });
-        } else if (!commit) {
-          el.innerHTML = originalHtml;
+        } else {
+          if (!commit) el.innerHTML = originalHtml;
+          // A render that arrived meanwhile left this element alone: show it now.
+          if (this.renderSkipped && this.lastRender) this.render(this.lastRender);
         }
+        this.renderSkipped = false;
         this.drawSelection();
+      };
+      // Called by render() when it replaced the element mid-edit.
+      this.editingDone = (draft) => {
+        el.removeEventListener("blur", onBlur);
+        el.removeEventListener("keydown", onKeyDown);
+        el.removeEventListener("paste", onPaste);
+        this.editingDone = null;
+        this.renderSkipped = false;
+        if (draft !== original) this.pushEvent("text_edit", { id, text: draft });
       };
       const onBlur = () => finish(true);
       const onKeyDown = (ev) => {
@@ -521,6 +547,9 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       if (this.drag && e.key === "Escape") {
         e.preventDefault();
         this.endDrag();
+        // The button is still down: its release must not click what it
+        // lands on (a palette button would add an element).
+        this.escapedDrag = true;
         return;
       }
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
@@ -671,6 +700,12 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       document.body.appendChild(layerLine);
 
       this.drag = { ...pending, ghost, layerLine, target: null };
+      // Capture lost without a release (the handle was patched away, say):
+      // end the drag rather than leave the ghost behind.
+      this.onLostCapture = () => {
+        if (this.drag) this.endDrag();
+      };
+      pending.handle.addEventListener("lostpointercapture", this.onLostCapture);
       if (this.doc) this.doc.body.classList.add("vb-dragging");
       this.bodyUserSelect = document.body.style.userSelect;
       document.body.style.userSelect = "none";
@@ -678,6 +713,12 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     pointerUp(_e, _fromFrame) {
+      if (this.escapedDrag) {
+        this.escapedDrag = false;
+        this.suppressClick = true;
+        setTimeout(() => (this.suppressClick = false), 0);
+        return;
+      }
       if (this.pending) {
         this.pending = null;
         return;
@@ -695,9 +736,25 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       }
     },
 
+    // The browser took the pointer (a touch scroll, a system gesture):
+    // drop nothing.
+    cancelPointer() {
+      this.escapedDrag = false;
+      this.endDrag();
+    },
+
     endDrag() {
       this.pending = null;
       if (!this.drag) return;
+      const { handle, pointerId } = this.drag;
+      handle.removeEventListener("lostpointercapture", this.onLostCapture);
+      try {
+        if (handle.hasPointerCapture && handle.hasPointerCapture(pointerId)) {
+          handle.releasePointerCapture(pointerId);
+        }
+      } catch (_e) {
+        /* already released */
+      }
       this.drag.ghost.remove();
       this.drag.layerLine.remove();
       if (this.dropBox) this.dropBox.style.display = "none";
@@ -752,22 +809,28 @@ window.PhoenixKitVisualBuilderHooks = (function () {
 
       const parent = node.parentElement && node.parentElement.closest("[data-vb-id]");
       let horizontal = false;
+      let reversed = false;
       if (parent) {
         const cs = this.win.getComputedStyle(parent);
-        if (cs.display.includes("flex")) horizontal = cs.flexDirection.startsWith("row");
-        else if (cs.display.includes("grid")) horizontal = cs.gridTemplateColumns.trim().split(/\s+/).length > 1;
+        if (cs.display.includes("flex")) {
+          horizontal = cs.flexDirection.startsWith("row");
+          reversed = cs.flexDirection.endsWith("-reverse");
+        } else if (cs.display.includes("grid")) {
+          horizontal = cs.gridTemplateColumns.trim().split(/\s+/).length > 1;
+        }
       }
 
+      // `start` is the side the pointer is on as seen; in a reversed flex
+      // container the visual start is the document order's "after".
       const size = horizontal ? r.width : r.height;
       const offset = horizontal ? ix - r.left : iy - r.top;
-      let position;
-      if (node.hasAttribute("data-vb-container")) {
-        const edge = Math.min(14, size * 0.25);
-        position = offset < edge ? "before" : offset > size - edge ? "after" : "inside";
-      } else {
-        position = offset < size / 2 ? "before" : "after";
+      const edge = node.hasAttribute("data-vb-container") ? Math.min(14, size * 0.25) : size / 2;
+      if (offset >= edge && offset <= size - edge && node.hasAttribute("data-vb-container")) {
+        return { id, position: "inside", where: "canvas", node, rect: r, horizontal };
       }
-      return { id, position, where: "canvas", node, rect: r, horizontal };
+      const start = offset < size / 2;
+      const position = start !== reversed ? "before" : "after";
+      return { id, position, start, where: "canvas", node, rect: r, horizontal };
     },
 
     layerTarget(row, y) {
@@ -821,10 +884,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         box.classList.add("vb-inside");
         this.place(box, r);
       } else if (target.horizontal) {
-        const left = target.position === "before" ? r.left - 2 : r.left + r.width - 1;
+        const left = target.start ? r.left - 2 : r.left + r.width - 1;
         this.place(box, { left, top: r.top, width: 3, height: r.height });
       } else {
-        const top = target.position === "before" ? r.top - 2 : r.top + r.height - 1;
+        const top = target.start ? r.top - 2 : r.top + r.height - 1;
         this.place(box, { left: r.left, top, width: r.width, height: 3 });
       }
     }

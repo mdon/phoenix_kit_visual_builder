@@ -29,7 +29,8 @@ defmodule PhoenixKitVisualBuilder.Web.PageController do
   def preview(conn, %{"uuid" => uuid}) do
     scope = conn.assigns[:phoenix_kit_current_scope]
 
-    with true <- Scope.has_module_access?(scope, PhoenixKitVisualBuilder.module_key()),
+    with true <- PhoenixKitVisualBuilder.enabled?(),
+         true <- Scope.has_module_access?(scope, PhoenixKitVisualBuilder.module_key()),
          %{} = doc <- Documents.get_document(uuid) do
       send_page(conn, doc.draft, doc, preview: true)
     else

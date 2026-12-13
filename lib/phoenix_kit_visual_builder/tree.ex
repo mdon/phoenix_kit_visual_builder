@@ -36,6 +36,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
   @schema 1
   @id_pattern ~r/\A[a-z0-9]{4,24}\z/
   @max_depth 40
+  @max_unknown_props 20_000
   @max_nodes 5_000
 
   @type node_map :: map()
@@ -155,10 +156,27 @@ defmodule PhoenixKitVisualBuilder.Tree do
     end
   end
 
-  @doc "Inserts an already built node (a duplicate, a paste) relative to `target_id`."
-  @spec insert_node(doc(), node_map(), String.t(), position()) ::
-          {:ok, doc()} | {:error, String.t()}
-  def insert_node(doc, node, target_id, position), do: place(doc, node, target_id, position)
+  @doc """
+  Inserts a node built elsewhere (a paste) relative to `target_id`. The node
+  is untrusted: it is normalised and given fresh ids first. Returns the new
+  id of its top node.
+  """
+  @spec insert_node(doc(), term(), String.t(), position()) ::
+          {:ok, doc(), String.t()} | {:error, String.t()}
+  def insert_node(doc, node, target_id, position) when is_map(node) do
+    case normalize(%{"root" => %{"type" => "root", "children" => [node]}}) do
+      %{"root" => %{"children" => [clean]}} ->
+        clean = reid(clean)
+
+        with {:ok, doc} <- place(doc, clean, target_id, position),
+             do: {:ok, doc, clean["id"]}
+
+      _ ->
+        {:error, "this cannot be placed here"}
+    end
+  end
+
+  def insert_node(_doc, _node, _target_id, _position), do: {:error, "not an element"}
 
   @doc "Moves the node `id` relative to `target_id`."
   @spec move(doc(), String.t(), String.t(), position()) :: {:ok, doc()} | {:error, String.t()}
@@ -227,6 +245,8 @@ defmodule PhoenixKitVisualBuilder.Tree do
 
   @doc "Replaces the props of `id` with `props`, cast by its component."
   @spec put_props(doc(), String.t(), map()) :: {:ok, doc()} | {:error, String.t()}
+  def put_props(_doc, _id, props) when not is_map(props), do: {:error, "invalid props"}
+
   def put_props(doc, id, props) do
     update_node(doc, id, fn node ->
       case Components.get(node["type"]) do
@@ -263,6 +283,8 @@ defmodule PhoenixKitVisualBuilder.Tree do
       {:ok, %{node | "styles" => styles}}
     end)
   end
+
+  def replace_styles(_doc, _id, _breakpoint, _decls), do: {:error, "invalid styles"}
 
   @doc "Sets (or, for an empty value, removes) a document variable."
   @spec put_var(doc(), String.t(), String.t() | nil) :: {:ok, doc()} | {:error, String.t()}
@@ -318,6 +340,10 @@ defmodule PhoenixKitVisualBuilder.Tree do
       count_nodes(doc["root"]) + count_nodes(node) > @max_nodes ->
         {:error, "the document is too large"}
 
+      # Deeper than normalize/1 keeps: refuse now rather than lose it on reload.
+      length(path(doc, parent["id"])) - 1 + height(node) > @max_depth ->
+        {:error, "elements cannot be nested more than #{@max_depth} deep"}
+
       true ->
         children = List.insert_at(parent["children"], index, node)
 
@@ -354,6 +380,8 @@ defmodule PhoenixKitVisualBuilder.Tree do
 
   defp count_nodes(node), do: 1 + Enum.reduce(node["children"], 0, &(count_nodes(&1) + &2))
 
+  defp height(node), do: 1 + Enum.reduce(node["children"], 0, &max(height(&1), &2))
+
   # ── normalising ─────────────────────────────────────────────────────
 
   @doc """
@@ -388,7 +416,9 @@ defmodule PhoenixKitVisualBuilder.Tree do
   defp clean_classes(_classes), do: []
 
   defp normalize_node(node, depth, seen, count) when is_map(node) do
-    type = if is_binary(node["type"]), do: node["type"], else: "div"
+    type =
+      if is_binary(node["type"]) and byte_size(node["type"]) <= 80, do: node["type"], else: "div"
+
     id = node["id"]
     id = if valid_id?(id) and not MapSet.member?(seen, id), do: id, else: new_id()
 
@@ -418,8 +448,9 @@ defmodule PhoenixKitVisualBuilder.Tree do
     props = if is_map(props), do: props, else: %{}
 
     case Components.get(type) do
-      # Kept as stored for the day the component is installed again.
-      nil -> props
+      # Kept as stored for the day the component is installed again, unless
+      # oversized: nothing can edit or render them meanwhile.
+      nil -> if :erlang.external_size(props) <= @max_unknown_props, do: props, else: %{}
       mod -> mod.cast_props(props)
     end
   end
