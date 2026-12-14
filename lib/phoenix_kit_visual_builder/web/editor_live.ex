@@ -96,6 +96,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       future: [],
       selected: doc.draft["root"]["id"],
       breakpoint: Breakpoints.base(),
+      panel: "canvas",
       tab: "style",
       open_groups: MapSet.new(@default_open),
       save_state: :saved,
@@ -252,6 +253,10 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     {:noreply, apply_change(socket, result)}
   end
 
+  def handle_event("panel", %{"panel" => panel}, socket) when panel in ~w(elements canvas edit) do
+    {:noreply, assign(socket, panel: panel)}
+  end
+
   def handle_event("add", %{"type" => type}, socket) do
     # Click instead of drag: into the selected container, else after the
     # selected node.
@@ -265,7 +270,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         Tree.insert(tree, type, node["id"], :after)
       end
 
-    {:noreply, apply_change(socket, result)}
+    # On a narrow screen, show where it landed.
+    {:noreply, socket |> apply_change(result) |> assign(panel: "canvas")}
   end
 
   def handle_event("text_edit", %{"id" => id, "text" => text}, socket) when is_binary(text) do
@@ -682,16 +688,21 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       </div>
 
       <div class="flex flex-1 min-h-0">
-        <aside class="w-60 shrink-0 bg-base-100 border-e border-base-300 flex flex-col min-h-0">
+        <%!-- On narrow screens one panel shows at a time (the tab bar below
+             picks it); from lg up all three sit side by side. --%>
+        <aside class={[
+          "w-full lg:w-60 shrink-0 bg-base-100 lg:border-e border-base-300 flex-col min-h-0 lg:flex",
+          if(@panel == "elements", do: "flex", else: "hidden")
+        ]}>
           <.palette palette={@palette} />
           <.layers root={@tree["root"]} selected={@node["id"]} />
         </aside>
 
-        <main class="flex-1 min-w-0 flex flex-col">
+        <main class={["flex-1 min-w-0 flex-col lg:flex", if(@panel == "canvas", do: "flex", else: "hidden")]}>
           <.breadcrumb path={@path} tree={@tree} />
           <%!-- The hook sizes the frame: each device at its real width,
                scaled down to fit when the space is narrower. --%>
-          <div class="flex-1 min-h-0 overflow-hidden bg-base-300/60 p-3" id="vb-canvas-area">
+          <div class="flex-1 min-h-0 overflow-hidden bg-base-300/60 p-1 sm:p-3" id="vb-canvas-area">
             <div id="vb-frame-wrap" phx-update="ignore" class="h-full mx-auto bg-white shadow-sm overflow-hidden">
               <iframe id="vb-canvas" title={gettext("Canvas")} class="block border-0 w-full h-full origin-top-left">
               </iframe>
@@ -699,7 +710,13 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           </div>
         </main>
 
-        <aside class="w-80 shrink-0 bg-base-100 border-s border-base-300 flex flex-col min-h-0" id="vb-inspector">
+        <aside
+          class={[
+            "w-full lg:w-80 shrink-0 bg-base-100 lg:border-s border-base-300 flex-col min-h-0 lg:flex",
+            if(@panel == "edit", do: "flex", else: "hidden")
+          ]}
+          id="vb-inspector"
+        >
           <div role="tablist" class="tabs tabs-border shrink-0 px-2 pt-1">
             <button
               :for={{key, label} <- [{"content", gettext("Content")}, {"style", gettext("Style")}, {"page", gettext("Page")}]}
@@ -737,6 +754,29 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           </div>
         </aside>
       </div>
+
+      <nav class="lg:hidden flex shrink-0 border-t border-base-300 bg-base-100" aria-label={gettext("Panels")} id="vb-panels">
+        <button
+          :for={
+            {key, icon, label} <- [
+              {"elements", "hero-squares-plus", gettext("Elements")},
+              {"canvas", "hero-eye", gettext("Canvas")},
+              {"edit", "hero-adjustments-horizontal", gettext("Edit")}
+            ]
+          }
+          type="button"
+          class={[
+            "flex-1 flex flex-col items-center gap-0.5 py-1.5 text-xs",
+            if(@panel == key, do: "text-primary font-semibold", else: "text-base-content/70")
+          ]}
+          phx-click="panel"
+          phx-value-panel={key}
+          aria-pressed={to_string(@panel == key)}
+        >
+          <.icon name={icon} class="w-5 h-5" />
+          {label}
+        </button>
+      </nav>
     </div>
     """
   end
@@ -755,13 +795,13 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   defp toolbar(assigns) do
     ~H"""
-    <div class="flex flex-wrap items-center gap-2 px-3 py-2 bg-base-100 border-b border-base-300">
+    <div class="flex flex-wrap items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 bg-base-100 border-b border-base-300">
       <.link :if={not @demo} navigate={Paths.index()} class="btn btn-ghost btn-sm btn-square" aria-label={gettext("All pages")}>
         <.icon name="hero-arrow-left" class="w-4 h-4" />
       </.link>
-      <span class="font-semibold truncate max-w-[16rem]" title={@doc.title}>{@doc.title}</span>
+      <span class="hidden sm:inline font-semibold truncate max-w-[16rem]" title={@doc.title}>{@doc.title}</span>
 
-      <div class="join ms-2" role="group" aria-label={gettext("Screen size")}>
+      <div class="join sm:ms-2" role="group" aria-label={gettext("Screen size")}>
         <button
           :for={bp <- Breakpoints.all()}
           type="button"
@@ -799,8 +839,9 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         </button>
       </div>
 
-      <span :if={@demo} class="badge badge-info badge-sm" id="vb-demo-badge">
-        {gettext("Demo · nothing is saved")}
+      <span :if={@demo} class="badge badge-info badge-sm" id="vb-demo-badge" title={gettext("Demo · nothing is saved")}>
+        <span class="sm:hidden">{gettext("Demo")}</span>
+        <span class="hidden sm:inline">{gettext("Demo · nothing is saved")}</span>
       </span>
       <span :if={not @demo} class="text-xs text-base-content/70 flex items-center gap-1" id="vb-save-state" aria-live="polite">
         <%= case @save_state do %>
@@ -820,8 +861,10 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           class="btn btn-ghost btn-sm"
           phx-click="demo_reset"
           data-confirm={gettext("Start over from the example page?")}
+          aria-label={gettext("Reset")}
         >
-          <.icon name="hero-arrow-path" class="w-4 h-4" /> {gettext("Reset")}
+          <.icon name="hero-arrow-path" class="w-4 h-4" />
+          <span class="hidden sm:inline">{gettext("Reset")}</span>
         </button>
         <span :if={not @demo} class="text-xs hidden lg:inline">
           <%= cond do %>

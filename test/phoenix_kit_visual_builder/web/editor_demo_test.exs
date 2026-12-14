@@ -28,6 +28,21 @@ defmodule PhoenixKitVisualBuilder.Web.EditorDemoTest do
     assert Process.alive?(view.pid)
   end
 
+  test "on a narrow screen one panel shows; adding an element returns to the canvas",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/demo")
+    assert :sys.get_state(view.pid).socket.assigns.panel == "canvas"
+
+    view |> element(~s|#vb-panels button[phx-value-panel="elements"]|) |> render_click()
+    assert :sys.get_state(view.pid).socket.assigns.panel == "elements"
+
+    render_click(view, "add", %{"type" => "paragraph"})
+    assert :sys.get_state(view.pid).socket.assigns.panel == "canvas"
+
+    render_click(view, "panel", %{"panel" => "nonsense"})
+    assert :sys.get_state(view.pid).socket.assigns.panel == "canvas"
+  end
+
   test "reset brings back the example page", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/demo")
     starter = tree(view)

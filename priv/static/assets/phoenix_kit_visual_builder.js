@@ -51,7 +51,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     .vb-ov-bar{position:absolute;display:none;align-items:center;pointer-events:auto;background:#4f46e5;color:#fff;
       border-radius:4px;font:600 11px/1 system-ui,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.25);overflow:hidden}
     .vb-ov-bar span{padding:0 6px;white-space:nowrap}
-    .vb-ov-bar button{all:unset;display:flex;align-items:center;justify-content:center;width:22px;height:22px;cursor:pointer}
+    .vb-ov-bar button{all:unset;display:flex;align-items:center;justify-content:center;width:22px;height:22px;cursor:pointer;touch-action:none}
     .vb-ov-bar button:hover{background:rgba(255,255,255,.2)}
     .vb-ov-bar button[data-act="move"]{cursor:grab}
     .vb-ov-bar svg{width:14px;height:14px}
