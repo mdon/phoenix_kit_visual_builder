@@ -28,8 +28,10 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   alias PhoenixKitVisualBuilder.Documents
   alias PhoenixKitVisualBuilder.Paths
   alias PhoenixKitVisualBuilder.Renderer
+  alias PhoenixKitVisualBuilder.Schemas.Document
   alias PhoenixKitVisualBuilder.Style
   alias PhoenixKitVisualBuilder.StyleSchema
+  alias PhoenixKitVisualBuilder.Templates
   alias PhoenixKitVisualBuilder.Tree
 
   @history_limit 100
@@ -39,6 +41,26 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   # ── mount ───────────────────────────────────────────────────────────
 
   @impl true
+  # A demo: the starter page in memory only. Nothing is read from or
+  # written to the database, so it can be shown to anyone (a host mounts
+  # it with the :demo live action, e.g. on its front page).
+  def mount(_params, _session, %{assigns: %{live_action: :demo}} = socket) do
+    tree = Templates.build("starter")
+
+    doc = %Document{
+      title: gettext("Visual Builder demo"),
+      slug: "demo",
+      kind: "page",
+      draft: tree,
+      draft_revision: 1
+    }
+
+    {:ok,
+     socket
+     |> assign(editor_assigns(doc))
+     |> assign(demo: true, page_title: gettext("Visual Builder demo"))}
+  end
+
   def mount(%{"uuid" => uuid}, _session, socket) do
     case Documents.get_document(uuid) do
       nil ->
@@ -54,30 +76,37 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
         {:ok,
          socket
+         |> assign(editor_assigns(doc))
          |> assign(
+           demo: false,
            page_title: gettext("Edit %{title}", title: doc.title),
            page_heading: doc.title,
            page_section: gettext("Visual Builder"),
-           page_section_path: Paths.index(),
-           doc: doc,
-           tree: doc.draft,
-           revision: doc.draft_revision,
-           past: [],
-           future: [],
-           selected: doc.draft["root"]["id"],
-           breakpoint: Breakpoints.base(),
-           tab: "style",
-           open_groups: MapSet.new(@default_open),
-           save_state: :saved,
-           save_ref: nil,
-           style_error: nil,
-           style_clipboard: nil,
-           meta_form: to_form(Documents.change_meta(doc), as: :meta),
-           new_var: %{"name" => "", "value" => ""},
-           var_error: nil,
-           palette: Components.palette(doc.kind)
+           page_section_path: Paths.index()
          )}
     end
+  end
+
+  defp editor_assigns(doc) do
+    [
+      doc: doc,
+      tree: doc.draft,
+      revision: doc.draft_revision,
+      past: [],
+      future: [],
+      selected: doc.draft["root"]["id"],
+      breakpoint: Breakpoints.base(),
+      tab: "style",
+      open_groups: MapSet.new(@default_open),
+      save_state: :saved,
+      save_ref: nil,
+      style_error: nil,
+      style_clipboard: nil,
+      meta_form: to_form(Documents.change_meta(doc), as: :meta),
+      new_var: %{"name" => "", "value" => ""},
+      var_error: nil,
+      palette: Components.palette(doc.kind)
+    ]
   end
 
   defp actor(socket), do: Scope.user_uuid(socket.assigns[:phoenix_kit_current_scope])
@@ -122,6 +151,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     put_flash(socket, :error, reason)
   end
 
+  defp schedule_save(%{assigns: %{demo: true}} = socket), do: socket
   defp schedule_save(%{assigns: %{save_state: :conflict}} = socket), do: socket
 
   defp schedule_save(socket) do
@@ -143,6 +173,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     :ok
   end
 
+  defp save_now(%{assigns: %{demo: true}} = socket), do: socket
+
   defp save_now(%{assigns: %{save_state: state}} = socket) when state in [:saved, :conflict],
     do: socket
 
@@ -161,6 +193,21 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         |> put_flash(:error, gettext("This page was deleted."))
         |> push_navigate(to: Paths.index())
     end
+  end
+
+  @storage_events ~w(save reload overwrite publish meta meta_validate)
+
+  def handle_event(event, _params, %{assigns: %{demo: true}} = socket)
+      when event in @storage_events,
+      do: {:noreply, socket}
+
+  def handle_event("demo_reset", _params, %{assigns: %{demo: true}} = socket) do
+    tree = Templates.build("starter")
+
+    {:noreply,
+     socket
+     |> assign(tree: tree, past: [], future: [], selected: tree["root"]["id"], style_error: nil)
+     |> push_render()}
   end
 
   # ── events: canvas ──────────────────────────────────────────────────
@@ -597,9 +644,17 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         can_undo={@past != []}
         can_redo={@future != []}
         revision={@revision}
+        demo={@demo}
         fullscreen={@fullscreen}
         windowed={@windowed}
       />
+
+      <%!-- Outside the admin there is no layout to show flash messages. --%>
+      <div :if={@demo && Phoenix.Flash.get(@flash, :error)} class="toast toast-top toast-end z-[1000]">
+        <div class="alert alert-error text-sm" phx-click="lv:clear-flash" phx-value-key="error" role="alert">
+          {Phoenix.Flash.get(@flash, :error)}
+        </div>
+      </div>
 
       <div
         :if={@save_state == :conflict}
@@ -672,6 +727,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
             />
             <.page_tab
               :if={@tab == "page"}
+              demo={@demo}
               doc={@doc}
               meta_form={@meta_form}
               vars={@tree["vars"] || %{}}
@@ -693,13 +749,14 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   attr(:can_undo, :boolean, required: true)
   attr(:can_redo, :boolean, required: true)
   attr(:revision, :integer, required: true)
+  attr(:demo, :boolean, required: true)
   attr(:fullscreen, :string, required: true)
   attr(:windowed, :string, required: true)
 
   defp toolbar(assigns) do
     ~H"""
     <div class="flex flex-wrap items-center gap-2 px-3 py-2 bg-base-100 border-b border-base-300">
-      <.link navigate={Paths.index()} class="btn btn-ghost btn-sm btn-square" aria-label={gettext("All pages")}>
+      <.link :if={not @demo} navigate={Paths.index()} class="btn btn-ghost btn-sm btn-square" aria-label={gettext("All pages")}>
         <.icon name="hero-arrow-left" class="w-4 h-4" />
       </.link>
       <span class="font-semibold truncate max-w-[16rem]" title={@doc.title}>{@doc.title}</span>
@@ -742,7 +799,10 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         </button>
       </div>
 
-      <span class="text-xs text-base-content/70 flex items-center gap-1" id="vb-save-state" aria-live="polite">
+      <span :if={@demo} class="badge badge-info badge-sm" id="vb-demo-badge">
+        {gettext("Demo · nothing is saved")}
+      </span>
+      <span :if={not @demo} class="text-xs text-base-content/70 flex items-center gap-1" id="vb-save-state" aria-live="polite">
         <%= case @save_state do %>
           <% :saved -> %>
             <.icon name="hero-check-circle" class="w-4 h-4 text-success" /> {gettext("Saved")}
@@ -754,7 +814,16 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       </span>
 
       <div class="ms-auto flex items-center gap-2">
-        <span class="text-xs hidden lg:inline">
+        <button
+          :if={@demo}
+          type="button"
+          class="btn btn-ghost btn-sm"
+          phx-click="demo_reset"
+          data-confirm={gettext("Start over from the example page?")}
+        >
+          <.icon name="hero-arrow-path" class="w-4 h-4" /> {gettext("Reset")}
+        </button>
+        <span :if={not @demo} class="text-xs hidden lg:inline">
           <%= cond do %>
             <% is_nil(@doc.published) -> %>
               <span class="badge badge-ghost badge-sm">{gettext("Not published")}</span>
@@ -765,6 +834,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           <% end %>
         </span>
         <a
+          :if={not @demo}
           href={Paths.preview(@doc.uuid)}
           target="_blank"
           class="btn btn-ghost btn-sm"
@@ -774,7 +844,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           <span class="hidden lg:inline">{gettext("Preview")}</span>
         </a>
         <a
-          :if={@doc.published}
+          :if={@doc.published && not @demo}
           href={Paths.page(@doc.slug)}
           target="_blank"
           class="btn btn-ghost btn-sm"
@@ -794,6 +864,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           <.icon name="hero-arrows-pointing-out" class="w-4 h-4" />
         </button>
         <button
+          :if={not @demo}
           type="button"
           class="btn btn-primary btn-sm"
           phx-click="publish"
@@ -1344,6 +1415,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   # ── page tab ────────────────────────────────────────────────────────
 
+  attr(:demo, :boolean, required: true)
   attr(:doc, :any, required: true)
   attr(:meta_form, :any, required: true)
   attr(:vars, :map, required: true)
@@ -1353,7 +1425,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   defp page_tab(assigns) do
     ~H"""
     <div class="p-3 flex flex-col gap-5">
-      <.form for={@meta_form} id="vb-meta" phx-change="meta_validate" phx-submit="meta" class="flex flex-col gap-3">
+      <.form :if={not @demo} for={@meta_form} id="vb-meta" phx-change="meta_validate" phx-submit="meta" class="flex flex-col gap-3">
         <div class="text-xs font-semibold uppercase tracking-wide text-base-content/60">{gettext("Page")}</div>
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium">{gettext("Title")}</span>

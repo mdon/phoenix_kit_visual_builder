@@ -34,6 +34,11 @@ defmodule PhoenixKitVisualBuilder.Test.Router do
   scope "/", PhoenixKitVisualBuilder.Web do
     pipe_through(:browser)
     get("/pages/:slug", PageController, :show)
+
+    # A host shows the demo anywhere, logged in or not.
+    live_session :visual_builder_demo do
+      live("/demo", EditorLive, :demo)
+    end
   end
 
   scope "/" do
