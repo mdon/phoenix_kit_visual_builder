@@ -607,5 +607,21 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
       render_hook(view, "undo", %{})
       assert state(view).selected == first["id"]
     end
+
+    test "R26 the hover preview keeps this screen size's longhands after a shorthand", %{
+      conn: conn
+    } do
+      {:ok, view, _} = live(conn, "/demo")
+      [first | _] = state(view).tree["root"]["children"]
+      render_hook(view, "select", %{"id" => first["id"]})
+      render_hook(view, "tab", %{"tab" => "style"})
+      render_hook(view, "style_set", %{"prop" => "padding", "value" => "16px"})
+      html = render_hook(view, "style_set", %{"prop" => "padding-top", "value" => "8px"})
+
+      [_, keep] = Regex.run(~r/data-vb-keep="([^"]*)"/, html)
+      keep = keep |> String.replace("&quot;", "\"") |> Jason.decode!()
+      assert ["padding-top", "8px"] in keep["padding"]
+      refute Map.has_key?(keep, "padding-top")
+    end
   end
 end

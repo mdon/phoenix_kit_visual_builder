@@ -96,7 +96,79 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     .vb-sheet .vb-cm-item{padding:12px;min-height:44px;box-sizing:border-box;font-size:15px}
     .vb-sheet .vb-cm-hint{font-size:13px}
     .vb-cm-item.vb-back{font-weight:600}
+    .vb-pick{min-width:0;max-height:320px}
+    .vb-pick .vb-cm-item{padding:4px 8px;font-family:ui-monospace,monospace;font-size:12px}
+    .vb-pick .vb-cm-item[aria-selected=true]{background:var(--color-base-200,#f3f4f6)}
+    .vb-pick .vb-cm-item.vb-current .vb-cm-check::before{content:"✓"}
+    .vb-pick .vb-cm-item.vb-unset{font-family:inherit;opacity:.7}
+    .vb-demo{position:fixed;z-index:2147483001;width:184px;box-sizing:border-box;padding:8px;pointer-events:none;
+      background:var(--color-base-100,#fff);color:var(--color-base-content,#1f2937);
+      border:1px solid var(--color-base-300,#e5e7eb);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.18);
+      font:11px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif}
+    .vb-demo-cap{display:flex;flex-direction:column;gap:1px;margin-bottom:6px}
+    .vb-demo-cap span{opacity:.65;font-family:ui-monospace,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .vb-demo-cap b{font-family:ui-monospace,monospace;font-weight:600;color:var(--color-primary,#4f46e5);
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .vb-demo-note{margin-top:6px;font-size:10.5px;line-height:1.3;color:var(--color-warning-content,#92400e);
+      background:var(--color-warning,#fde68a);border-radius:5px;padding:3px 6px}
+    .vb-demo-note[hidden]{display:none}
+    .vb-demo-stage{position:relative;height:96px;overflow:hidden;border-radius:6px;
+      background:repeating-linear-gradient(45deg,var(--color-base-200,#f3f4f6) 0 6px,transparent 6px 12px);
+      outline:1px dashed var(--color-base-300,#d1d5db);outline-offset:-1px}
+    .vb-demo-box{box-sizing:border-box;width:100%;height:100%;padding:6px}
+    .vb-demo-item{box-sizing:border-box;min-width:18px;min-height:14px;border-radius:4px;color:#fff;font-size:10px;
+      display:flex;align-items:center;justify-content:center;background:var(--color-primary,#4f46e5)}
+    .vb-demo-item:nth-child(2){background:var(--color-secondary,#db2777)}
+    .vb-demo-item:nth-child(3){background:var(--color-accent,#0d9488)}
+    .vb-demo-item:nth-child(n+4){background:var(--color-neutral,#6b7280)}
+    .vb-demo-item.vb-focus{outline:2px solid currentColor;outline-offset:1px;color:var(--color-base-content,#111)}
+    .vb-demo-text{padding:8px;font-size:13px;line-height:1.35;color:var(--color-base-content,#1f2937)}
   `;
+
+  // Small demos for the style panel's options: a stage with a few boxes
+  // (or a line of text) that shows what a value does, animated from the
+  // current value to the hovered one. `on`: the property applies to the
+  // container or to one child ("child"); `base`: the container's own look;
+  // `items`: how many boxes, `sizes` their widths/heights.
+  const FLEX = { display: "flex" };
+  const GRID = { display: "grid", "grid-template-columns": "repeat(3, 1fr)" };
+  const DEMOS = {
+    display: { on: "box", items: 3, base: {}, sizes: [["36px", "22px"], ["28px", "22px"], ["44px", "22px"]] },
+    "flex-direction": { on: "box", items: 3, base: FLEX },
+    "flex-wrap": { on: "box", items: 5, base: { ...FLEX, gap: "4px" }, sizes: [["40px", "18px"]] },
+    "justify-content": { on: "box", items: 3, base: FLEX, layout: true },
+    "align-items": { on: "box", items: 3, base: FLEX, layout: true, sizes: [["26px", "20px"], ["26px", "44px"], ["26px", "30px"]] },
+    "align-content": { on: "box", items: 5, base: { ...FLEX, "flex-wrap": "wrap", gap: "4px" }, layout: true, sizes: [["44px", "16px"]] },
+    "justify-items": { on: "box", items: 3, base: GRID, sizes: [["24px", "20px"]] },
+    gap: { on: "box", items: 4, base: { ...FLEX, "flex-wrap": "wrap" }, layout: true, sizes: [["34px", "20px"]] },
+    "row-gap": { on: "box", items: 4, base: { ...FLEX, "flex-wrap": "wrap" }, layout: true, sizes: [["60px", "18px"]] },
+    "column-gap": { on: "box", items: 3, base: FLEX, layout: true },
+    "grid-template-columns": { on: "box", items: 6, base: { display: "grid", gap: "4px" } },
+    "align-self": { on: "child", items: 3, base: { ...FLEX, "align-items": "flex-start" }, layout: true, sizes: [["26px", "24px"]] },
+    "justify-self": { on: "child", items: 3, base: { ...GRID, "justify-items": "stretch" }, sizes: [["24px", "20px"]] },
+    "flex-grow": { on: "child", items: 3, base: FLEX },
+    "flex-shrink": { on: "child", items: 3, base: FLEX, sizes: [["70px", "20px"]] },
+    "flex-basis": { on: "child", items: 3, base: FLEX },
+    order: { on: "child", items: 3, base: FLEX },
+    overflow: { on: "box", items: 4, base: { display: "flex", "flex-direction": "column", gap: "4px", height: "58px", margin: "10px", width: "120px", outline: "1px solid currentColor" }, sizes: [["160px", "18px"]] },
+    "aspect-ratio": { on: "child", items: 1, base: { display: "flex", "align-items": "flex-start" }, sizes: [["50px", "auto"]] },
+    "text-transform": { text: true },
+    "text-align": { text: true },
+    "text-decoration": { text: true },
+    "font-style": { text: true },
+    "font-weight": { text: true },
+    "white-space": { text: true, base: { width: "150px" } },
+    "letter-spacing": { text: true },
+    "line-height": { text: true },
+    "font-size": { text: true }
+  };
+  const DEMO_TEXT = "The quick brown fox jumps over the lazy dog";
+
+  // Only values from our own option lists reach a stylesheet; still,
+  // nothing that could close a rule gets through.
+  function safeCssValue(value) {
+    return typeof value === "string" && value.length <= 200 && !/[;{}<>\\!]|\/\*/.test(value);
+  }
 
   function adoptMenuCss() {
     if (window.__vbMenuCss) return;
@@ -290,6 +362,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       window.addEventListener("blur", this.onWindowBlur);
       document.addEventListener("scroll", this.onScroll, true);
       document.addEventListener("mousemove", this.onMenuTrail, true);
+      this.setupPicker();
       this.el.addEventListener("click", this.onClickCapture, true);
       window.addEventListener("pointermove", this.onPointerMove);
       window.addEventListener("pointerup", this.onPointerUp);
@@ -340,6 +413,15 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       if (this.frameReady) this.pushEvent("canvas_ready", {});
     },
 
+    updated() {
+      if (this.picker && !this.picker.field.isConnected) this.closePicker();
+      if (this.choiceHover && !this.choiceHover.isConnected) {
+        this.choiceHover = null;
+        this.clearPreview();
+        this.hideDemo();
+      }
+    },
+
     destroyed() {
       this.closeMenu(false);
       this.cancelLongPress();
@@ -348,6 +430,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       window.removeEventListener("blur", this.onWindowBlur);
       document.removeEventListener("scroll", this.onScroll, true);
       document.removeEventListener("mousemove", this.onMenuTrail, true);
+      this.teardownPicker();
       if (this.dropReleaseGuard) this.dropReleaseGuard();
       window.removeEventListener("keydown", this.onKey);
       window.removeEventListener("pointermove", this.onPointerMove);
@@ -375,7 +458,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.contentSheet = new win.CSSStyleSheet();
       const editorSheet = new win.CSSStyleSheet();
       editorSheet.replaceSync(EDITOR_CSS);
-      doc.adoptedStyleSheets = [this.contentSheet, editorSheet];
+      // Hover previews: a sheet of their own, so a render never clears one.
+      this.previewSheet = new win.CSSStyleSheet();
+      doc.adoptedStyleSheets = [this.contentSheet, this.previewSheet, editorSheet];
+      if (this.previewRule) this.previewSheet.replaceSync(this.previewRule);
 
       this.overlay.innerHTML =
         '<div class="vb-ov-box vb-ov-hover"></div>' +
@@ -451,6 +537,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
 
       this.lastRender = { html, css, selected };
       this.contentSheet.replaceSync(css);
+      if (this.previewUntilRender) {
+        this.previewUntilRender = false;
+        this.clearPreview();
+      }
+      if (this.picker && !this.picker.field.isConnected) this.closePicker();
       const tpl = this.doc.createElement("template");
       tpl.innerHTML = html;
       const editing = this.editing;
@@ -1159,6 +1250,552 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       return !(neg && pos);
     },
 
+    // ── hover previews ─────────────────────────────────────────────────
+
+    // Shows `decls` on node `id` in the canvas until clearPreview: nothing
+    // is sent or saved. An empty value (a reset) is not previewed.
+    // The preview sheet comes after the page's own, so it wins without
+    // !important (which would also beat the faded look of hidden elements
+    // and the editing outline). Values that would throw the element out of
+    // the layout (display none, fixed/absolute) are left to the demo; so is
+    // everything while text is being typed.
+    previewStyle(id, decls) {
+      if (!this.previewSheet || !id || !/^[a-z0-9]{4,24}$/.test(id) || this.editing) return this.clearPreview();
+      const jumpy = (prop, value) =>
+        (prop === "display" && /^(none|contents)$/.test(value)) ||
+        (prop === "position" && /^(fixed|absolute)$/.test(value));
+      const body = Object.entries(decls || {})
+        .filter(([prop, value]) => /^[a-z-]{1,40}$/.test(prop) && value !== "" && safeCssValue(value) && !jumpy(prop, value))
+        .map(([prop, value]) => prop + ":" + value)
+        .join(";");
+      if (!body) return this.clearPreview();
+      const rule = ".vb-doc.vb-n-" + id + ",.vb-doc .vb-n-" + id + "{" + body + "}";
+      if (rule === this.previewRule) return;
+      this.previewRule = rule;
+      try {
+        this.previewSheet.replaceSync(rule);
+      } catch (_e) {
+        this.clearPreview();
+        return;
+      }
+      if (this.drawSelection) this.drawSelection();
+    },
+
+    clearPreview() {
+      if (!this.previewRule) return;
+      this.previewRule = null;
+      if (this.previewSheet) this.previewSheet.replaceSync("");
+      if (this.drawSelection) this.drawSelection();
+    },
+
+    // ── option picker ──────────────────────────────────────────────────
+    // With a mouse, the style panel's dropdowns and suggestion lists open
+    // as a list whose options preview on hover (on the element, and with
+    // a small demo). Touch screens and the keyboard keep the native ones.
+
+    finePointer() {
+      return window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    },
+
+    setupPicker() {
+      this.onPickDown = (e) => {
+        if (e.button !== 0 || !this.finePointer()) return;
+        const field = e.target.closest && e.target.closest('#vb-inspector [name^="style["]');
+        if (!field || !this.el.contains(field)) {
+          if (this.picker && !(e.target.closest && e.target.closest(".vb-pick"))) this.closePicker();
+          return;
+        }
+        if (field.tagName === "SELECT") {
+          e.preventDefault();
+          if (this.picker && this.picker.field === field) return this.closePicker();
+          field.focus({ preventScroll: true });
+          this.openPicker(field);
+        } else if (field.tagName === "INPUT" && (field.getAttribute("list") || field.dataset.vbList)) {
+          if (!(this.picker && this.picker.field === field)) setTimeout(() => this.openPicker(field), 0);
+        }
+      };
+      this.onPickHover = (e) => {
+        const btn = e.target.closest && e.target.closest('#vb-inspector button[phx-click="style_set"]');
+        if (btn && this.el.contains(btn) && this.finePointer()) {
+          // A short rest first: sweeping across a row of buttons would
+          // flash the element through every value.
+          if (this.choiceHover === btn || this.choicePending === btn) return;
+          clearTimeout(this.choiceTimer);
+          this.choicePending = btn;
+          this.choiceTimer = setTimeout(() => {
+            this.choicePending = null;
+            if (btn.isConnected && btn.matches(":hover")) this.hoverChoice(btn);
+          }, this.choiceHover ? 40 : 70);
+        } else if ((this.choiceHover || this.choicePending) && !(e.target.closest && e.target.closest('#vb-inspector button[phx-click="style_set"]'))) {
+          clearTimeout(this.choiceTimer);
+          this.choicePending = null;
+          this.choiceHover = null;
+          this.clearPreview();
+          this.hideDemo();
+        }
+      };
+      document.addEventListener("mousedown", this.onPickDown, true);
+      this.el.addEventListener("mouseover", this.onPickHover);
+      this.onPickInput = (e) => {
+        if (this.picker && e.target === this.picker.field && this.picker.typed) this.fillPicker(e.target.value);
+      };
+      this.el.addEventListener("input", this.onPickInput);
+      // The colour picker: dragging previews; the change on close saves
+      // (LiveView would otherwise send every step to the server).
+      this.onPickAway = (e) => {
+        if (this.picker && !(e.target && e.target.closest && e.target.closest(".vb-pick"))) this.closePicker();
+        if (this.choiceHover || this.choicePending) {
+          clearTimeout(this.choiceTimer);
+          this.choicePending = this.choiceHover = null;
+          this.clearPreview();
+          this.hideDemo();
+        }
+      };
+      document.addEventListener("scroll", this.onPickAway, true);
+      window.addEventListener("resize", this.onPickAway);
+      this.onColourInput = (e) => {
+        const t = e.target;
+        if (!t || t.type !== "color" || !/^pick\[/.test(t.name || "") || !this.el.contains(t)) return;
+        e.stopPropagation();
+        const m = /^pick\[([a-z-]+)\]$/.exec(t.name);
+        if (m) this.previewStyle(this.selected, { [m[1]]: t.value });
+        this.previewUntilRender = true;
+      };
+      this.el.addEventListener("input", this.onColourInput, true);
+      this.onPickKey = (e) => this.pickerKey(e);
+      this.el.addEventListener("keydown", this.onPickKey, true);
+    },
+
+    teardownPicker() {
+      this.closePicker();
+      this.hideDemo();
+      document.removeEventListener("mousedown", this.onPickDown, true);
+      this.el.removeEventListener("mouseover", this.onPickHover);
+      this.el.removeEventListener("input", this.onPickInput);
+      this.el.removeEventListener("input", this.onColourInput, true);
+      document.removeEventListener("scroll", this.onPickAway, true);
+      window.removeEventListener("resize", this.onPickAway);
+      clearTimeout(this.choiceTimer);
+      this.el.removeEventListener("keydown", this.onPickKey, true);
+    },
+
+    // A style field: `style[prop]`.
+    fieldProp(field) {
+      const m = /^style\[([a-z-]+)\]$/.exec(field.name || "");
+      return m ? m[1] : null;
+    },
+
+    fieldOptions(field) {
+      if (field.tagName === "SELECT") {
+        return Array.from(field.options).map((o) => ({ value: o.value, label: o.textContent.trim() }));
+      }
+      const id = field.getAttribute("list") || field.dataset.vbList;
+      const list = id && document.getElementById(id);
+      if (!list) return [];
+      return Array.from(list.options).map((o) => ({ value: o.value, label: o.value }));
+    },
+
+    openPicker(field) {
+      const prop = this.fieldProp(field);
+      if (!prop) return;
+      this.closePicker();
+      // The browser's own suggestion list would open over ours.
+      if (field.tagName === "INPUT" && field.getAttribute("list")) {
+        field.dataset.vbList = field.getAttribute("list");
+        field.removeAttribute("list");
+      }
+      const panel = document.createElement("div");
+      panel.className = "vb-cm vb-pick";
+      panel.setAttribute("role", "listbox");
+      panel.setAttribute("aria-label", prop);
+      panel.id = "vb-pick";
+      field.setAttribute("aria-haspopup", "listbox");
+      field.setAttribute("aria-expanded", "true");
+      field.setAttribute("aria-controls", "vb-pick");
+      panel.addEventListener("mousedown", (e) => e.preventDefault());
+      panel.addEventListener("mouseleave", () => {
+        this.clearPreview();
+        this.showDemo(prop, null);
+      });
+      document.body.appendChild(panel);
+      this.clearPreview();
+      this.picker = { field, prop, panel, active: -1, typed: false, current: this.fieldCurrent(field), baseline: this.measureNode(this.selected) };
+      this.fillPicker(null);
+      this.placePicker();
+      this.showDemo(prop, null);
+    },
+
+    // What the element shows for the field now: its own value or the
+    // inherited one (the placeholder), else what the canvas computes.
+    fieldCurrent(field) {
+      if (field.tagName === "SELECT") {
+        if (field.value) return field.value;
+        const first = field.options[0];
+        const m = first && /^(.*?) \(/.exec(first.textContent.trim());
+        if (m) return m[1];
+      } else {
+        if (field.value) return field.value;
+        const m = /^(.*?) \(/.exec(field.placeholder || "");
+        if (m) return m[1];
+      }
+      return null;
+    },
+
+    // `prop: value` as saving it would show: the longhands this element has
+    // at this screen size stay after a shorthand (see the form's
+    // data-vb-keep), so they are previewed after it too.
+    withKept(field, prop, value) {
+      const decls = { [prop]: value };
+      const form = field && field.form;
+      let keep = {};
+      try {
+        keep = JSON.parse((form && form.dataset.vbKeep) || "{}");
+      } catch (_e) {
+        keep = {};
+      }
+      for (const pair of keep[prop] || []) {
+        if (Array.isArray(pair) && pair[0] !== prop) decls[pair[0]] = pair[1];
+      }
+      return decls;
+    },
+
+    // The value a field falls back to: its placeholder's "value (Desktop)".
+    fieldInherited(field) {
+      const text = field.tagName === "SELECT" ? field.options[0] && field.options[0].textContent.trim() : field.placeholder;
+      const m = /^(.*?) \(/.exec(text || "");
+      return m ? m[1] : null;
+    },
+
+    fillPicker(filter) {
+      const pk = this.picker;
+      if (!pk) return;
+      pk.panel.textContent = "";
+      const needle = (filter || "").trim().toLowerCase();
+      let options = this.fieldOptions(pk.field);
+      if (needle) options = options.filter((o) => o.value.toLowerCase().includes(needle));
+      pk.options = options;
+      pk.active = -1;
+      pk.field.removeAttribute("aria-activedescendant");
+      if (!options.length) {
+        pk.panel.style.display = "none";
+        return;
+      }
+      pk.panel.style.display = "";
+      options.forEach((opt, i) => {
+        const row = document.createElement("div");
+        row.className = "vb-cm-item";
+        row.setAttribute("role", "option");
+        row.id = "vb-pick-" + i;
+        const check = document.createElement("span");
+        check.className = "vb-cm-check";
+        const label = document.createElement("span");
+        label.className = "vb-cm-label";
+        label.textContent = opt.label || opt.value;
+        if (pk.prop === "font-family" && opt.value && safeCssValue(opt.value)) label.style.fontFamily = opt.value;
+        row.append(check, label);
+        if (opt.value === "") row.classList.add("vb-unset");
+        const own = pk.field.tagName === "SELECT" ? pk.field.value : pk.field.value.trim();
+        if (opt.value !== "" && opt.value === own) row.classList.add("vb-current");
+        row.addEventListener("mouseenter", () => this.activatePick(i, false));
+        row.addEventListener("click", () => this.choosePick(i));
+        pk.panel.appendChild(row);
+      });
+    },
+
+    placePicker() {
+      const pk = this.picker;
+      if (!pk) return;
+      const r = pk.field.getBoundingClientRect();
+      const panel = pk.panel;
+      panel.style.minWidth = Math.max(r.width, 140) + "px";
+      const vh = window.innerHeight;
+      const h = Math.min(panel.offsetHeight, 320);
+      let top = r.bottom + 2;
+      if (top + h > vh - 8) top = Math.max(8, r.top - h - 2);
+      let left = r.left;
+      const w = panel.offsetWidth;
+      if (left + w > window.innerWidth - 8) left = window.innerWidth - 8 - w;
+      panel.style.left = Math.max(8, left) + "px";
+      panel.style.top = top + "px";
+    },
+
+    activatePick(i, scroll) {
+      const pk = this.picker;
+      if (!pk || !pk.options[i]) return;
+      pk.active = i;
+      const rows = pk.panel.children;
+      for (let k = 0; k < rows.length; k++) rows[k].setAttribute("aria-selected", String(k === i));
+      if (scroll) rows[i].scrollIntoView({ block: "nearest" });
+      pk.field.setAttribute("aria-activedescendant", rows[i].id);
+      const value = pk.options[i].value;
+      if (value === "") {
+        // "—": no value of its own here; it shows what it inherits, or the
+        // browser's default.
+        const fallback = this.fieldInherited(pk.field) || "unset";
+        this.previewStyle(this.selected, this.withKept(pk.field, pk.prop, fallback));
+        this.showDemo(pk.prop, fallback === "unset" ? null : fallback);
+      } else {
+        this.previewStyle(this.selected, this.withKept(pk.field, pk.prop, value));
+        const def = DEMOS[pk.prop];
+        const same = def && def.layout && pk.baseline != null && this.measureNode(this.selected) === pk.baseline && value !== pk.current;
+        this.showDemo(pk.prop, value, null, undefined, same);
+      }
+    },
+
+    choosePick(i) {
+      const pk = this.picker;
+      if (!pk || !pk.options[i]) return;
+      const { field } = pk;
+      const value = pk.options[i].value;
+      // The preview stays until the change comes back rendered: no flicker.
+      this.closePicker(value !== "");
+      field.value = value;
+      // LiveView sends the form on input (text, debounced) and change.
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+
+    closePicker(keepPreview) {
+      const pk = this.picker;
+      if (!pk) return;
+      this.picker = null;
+      pk.panel.remove();
+      pk.field.removeAttribute("aria-activedescendant");
+      pk.field.setAttribute("aria-expanded", "false");
+      pk.field.removeAttribute("aria-controls");
+      if (pk.field.dataset.vbList) {
+        pk.field.setAttribute("list", pk.field.dataset.vbList);
+        delete pk.field.dataset.vbList;
+      }
+      if (keepPreview) this.previewUntilRender = true;
+      else this.clearPreview();
+      this.hideDemo();
+    },
+
+    pickerKey(e) {
+      const pk = this.picker;
+      if (!pk) {
+        const t = e.target;
+        const open = ["ArrowDown", "ArrowUp", " ", "Enter"].includes(e.key) && !e.ctrlKey && !e.metaKey;
+        if (open && t && t.tagName === "SELECT" && this.finePointer() && t.closest('#vb-inspector') && this.fieldProp(t)) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.openPicker(t);
+          const i = this.picker ? this.picker.options.findIndex((o) => o.value === t.value) : -1;
+          if (this.picker) this.activatePick(Math.max(i, 0), true);
+        }
+        return;
+      }
+      if (e.target !== pk.field) return;
+      const count = pk.options ? pk.options.length : 0;
+      if ((e.key === "Home" || e.key === "End") && count && pk.field.tagName === "SELECT") {
+        e.preventDefault();
+        e.stopPropagation();
+        return this.activatePick(e.key === "Home" ? 0 : count - 1, true);
+      }
+      if (pk.field.tagName === "SELECT" && e.key.length === 1 && /\S/.test(e.key) && count) {
+        // Type-ahead: the next option starting with the typed letters.
+        e.preventDefault();
+        e.stopPropagation();
+        clearTimeout(this.typeTimer);
+        this.typed = (this.typed || "") + e.key.toLowerCase();
+        this.typeTimer = setTimeout(() => (this.typed = ""), 700);
+        const start = pk.active + (this.typed.length === 1 ? 1 : 0);
+        for (let k = 0; k < count; k++) {
+          const i = (start + k) % count;
+          if (pk.options[i].value.toLowerCase().startsWith(this.typed)) return this.activatePick(i, true);
+        }
+        return;
+      }
+      const n = pk.options ? pk.options.length : 0;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closePicker();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (!n) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        this.activatePick((pk.active + step + n) % n, true);
+      } else if ((e.key === "Enter" || (e.key === " " && pk.field.tagName === "SELECT")) && pk.active >= 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.choosePick(pk.active);
+      } else if (e.key === "Tab") {
+        this.closePicker();
+      } else if (pk.field.tagName === "INPUT" && e.key.length === 1) {
+        pk.typed = true;
+      }
+    },
+
+    hoverChoice(btn) {
+      const prop = btn.getAttribute("phx-value-prop");
+      const value = btn.textContent.trim();
+      if (!prop || this.choiceHover === btn) return;
+      this.choiceHover = btn;
+      this.clearPreview();
+      const baseline = this.measureNode(this.selected);
+      this.previewStyle(this.selected, this.withKept(btn, prop, value));
+      const group = btn.parentElement;
+      const pressed = group && group.querySelector('[aria-pressed="true"]');
+      const current = pressed ? pressed.textContent.trim() : null;
+      const def = DEMOS[prop];
+      const same = def && def.layout && baseline != null && this.measureNode(this.selected) === baseline && value !== current;
+      this.showDemo(prop, value, group || btn, current, same);
+    },
+
+    // ── demos ───────────────────────────────────────────────────────────
+
+    // The demo for `prop` beside the open picker (or `anchor`), showing
+    // `value` (null: the current value), animated from what it showed.
+    showDemo(prop, value, anchor, current, unchanged) {
+      const def = DEMOS[prop];
+      if (!def) return this.hideDemo();
+      const pk = this.picker;
+      const from = current !== undefined ? current : pk && pk.current;
+      const shown = value == null ? from : value;
+      let demo = this.demo;
+      if (!demo || demo.prop !== prop) {
+        this.hideDemo();
+        demo = this.demo = this.buildDemo(prop, def);
+        if (shown != null && from != null && shown !== from) {
+          this.applyDemo(demo, from);
+        }
+      }
+      const where = (anchor || (pk && pk.panel)).getBoundingClientRect();
+      const w = 184;
+      const h = demo.el.offsetHeight;
+      if (where.left - w - 8 >= 8) {
+        demo.el.style.left = where.left - w - 8 + "px";
+        demo.el.style.top = Math.max(8, Math.min(where.top, window.innerHeight - h - 8)) + "px";
+      } else if (where.right + w + 8 <= window.innerWidth - 8) {
+        demo.el.style.left = where.right + 8 + "px";
+        demo.el.style.top = Math.max(8, Math.min(where.top, window.innerHeight - h - 8)) + "px";
+      } else {
+        // No room beside it: above the field (the list opens below it).
+        const field = pk ? pk.field.getBoundingClientRect() : where;
+        demo.el.style.left = Math.max(8, Math.min(field.left, window.innerWidth - w - 8)) + "px";
+        demo.el.style.top = Math.max(8, field.top - h - 6) + "px";
+      }
+      demo.cap.textContent = "";
+      const name = document.createElement("span");
+      name.textContent = prop;
+      const val = document.createElement("b");
+      val.textContent = shown == null ? "–" : shown;
+      demo.cap.append(name, val);
+      demo.note.hidden = !unchanged;
+      const form = document.querySelector("#vb-inspector form[data-vb-no-change]");
+      demo.note.textContent = unchanged ? (form && form.dataset.vbNoChange) || "No visible change on this element" : "";
+      this.applyDemo(demo, shown);
+    },
+
+    // Layout demos take the element's own setting: a column, a grid, a
+    // wrapping row, so the demo moves the way the element would.
+    demoBase(def) {
+      if (def.on === "child") {
+        const el = this.selected && this.nodeEl(this.selected);
+        const parent = el && el.parentElement;
+        if (parent && this.win && this.win.getComputedStyle(parent).display.includes("grid")) {
+          return { ...GRID, "align-items": "start", "justify-items": "start" };
+        }
+        return def.base || {};
+      }
+      if (!def.layout) return def.base || {};
+      const el = this.selected && this.nodeEl(this.selected);
+      if (!el || !this.win) return def.base || {};
+      const cs = this.win.getComputedStyle(el);
+      if (cs.display.includes("grid")) return { ...GRID, ...(def.base && def.base.gap ? { gap: def.base.gap } : {}) };
+      if (!cs.display.includes("flex")) return def.base || {};
+      const base = { ...def.base, "flex-direction": cs.flexDirection };
+      if (cs.flexWrap !== "nowrap") base["flex-wrap"] = cs.flexWrap;
+      return base;
+    },
+
+    // A snapshot of where the element and its children are, to tell
+    // whether a previewed value changes anything visible.
+    measureNode(id) {
+      const el = id && this.nodeEl(id);
+      if (!el) return null;
+      const box = (b) => [b.left, b.top, b.width, b.height].map(Math.round).join(",");
+      const r = (e) => box(e.getBoundingClientRect());
+      const cs = this.win.getComputedStyle(el);
+      // The text as well as the boxes: a heading is plain text.
+      const range = el.ownerDocument.createRange();
+      range.selectNodeContents(el);
+      const text = Array.from(range.getClientRects()).map(box).join(";");
+      return [r(el), text, cs.color, cs.fontWeight, cs.textTransform, cs.textDecorationLine, cs.fontStyle]
+        .concat(Array.from(el.children).map(r))
+        .join("|");
+    },
+
+    buildDemo(prop, def) {
+      const el = document.createElement("div");
+      el.className = "vb-demo";
+      el.setAttribute("aria-hidden", "true");
+      const cap = document.createElement("div");
+      cap.className = "vb-demo-cap";
+      const stage = document.createElement("div");
+      stage.className = "vb-demo-stage";
+      const box = document.createElement("div");
+      if (def.text) {
+        box.className = "vb-demo-text";
+        box.textContent = DEMO_TEXT;
+      } else {
+        box.className = "vb-demo-box";
+        for (let i = 0; i < def.items; i++) {
+          const item = document.createElement("div");
+          item.className = "vb-demo-item";
+          item.textContent = String(i + 1);
+          const size = (def.sizes && (def.sizes[i] || def.sizes[def.sizes.length - 1])) || ["26px", "20px"];
+          item.style.width = size[0];
+          if (size[1] !== "auto") item.style.height = size[1];
+          if (def.on === "child" && i === 1) item.classList.add("vb-focus");
+          box.appendChild(item);
+        }
+      }
+      for (const [k, v] of Object.entries(this.demoBase(def))) box.style.setProperty(k, v);
+      stage.appendChild(box);
+      const note = document.createElement("div");
+      note.className = "vb-demo-note";
+      note.hidden = true;
+      el.append(cap, stage, note);
+      document.body.appendChild(el);
+      return { el, cap, box, note, prop, def, target: def.on === "child" ? box.children[1] : box };
+    },
+
+    // Sets the value and animates every box from where it was (FLIP).
+    applyDemo(demo, value) {
+      const items = Array.from(demo.box.children);
+      const before = items.map((i) => i.getBoundingClientRect());
+      if (value == null || !safeCssValue(value)) demo.target.style.removeProperty(demo.prop);
+      else {
+        // A track as wide as a page (minmax(240px, 1fr)) would be one column
+        // in a 170px stage: scale the pixels down.
+        const v = demo.prop.startsWith("grid-template") ? value.replace(/(\d+)px/g, (_m, n) => Math.max(8, Math.round(n / 6)) + "px") : value;
+        demo.target.style.setProperty(demo.prop, v);
+      }
+      if (demo.def.text) return;
+      if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      items.forEach((item, k) => {
+        const a = before[k];
+        const b = item.getBoundingClientRect();
+        const dx = a.left - b.left;
+        const dy = a.top - b.top;
+        if ((dx || dy) && item.animate) {
+          item.animate(
+            [{ transform: "translate(" + dx + "px," + dy + "px)" }, { transform: "none" }],
+            { duration: 260, easing: "cubic-bezier(.2,.7,.2,1)" }
+          );
+        }
+      });
+    },
+
+    hideDemo() {
+      if (this.demo) this.demo.el.remove();
+      this.demo = null;
+    },
+
     placeMenu(panel, x, y, besideRect) {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
@@ -1373,6 +2010,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       clearTimeout(this.submenuTimer);
       this.aimHeld = null;
       this.menuTrail = [];
+      this.clearPreview();
       if (!state) return;
       for (const level of state.levels) level.el.remove();
       this.menuState = null;
@@ -1433,6 +2071,12 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     previewItem(item) {
       if (!this.overlay) return;
       for (const el of this.overlay.querySelectorAll(".vb-ov-area")) el.remove();
+      const menu = this.menuState;
+      if (menu && menu.target.surface === "node" && item && item.action === "style" && item.args && item.args.set) {
+        this.previewStyle(menu.target.id, item.args.set);
+      } else {
+        this.clearPreview();
+      }
       const state = this.menuState;
       const preview = item && item.preview;
       if (!state || !preview || state.target.surface !== "node") return;

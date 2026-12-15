@@ -1417,6 +1417,18 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   attr(:style_error, :any, required: true)
   attr(:style_clipboard, :any, required: true)
 
+  # For the hover previews: a shorthand saved here keeps this screen size's
+  # own longhands after it (`Style.declarations/1`), so the preview of each
+  # shorthand appends them: %{"padding" => [["padding-top", "8px"]]}.
+  defp preview_keep(own) do
+    own
+    |> Enum.flat_map(fn {prop, value} ->
+      Enum.map(StyleSchema.covering(prop), &{&1, [prop, value]})
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Jason.encode!()
+  end
+
   defp style_tab(assigns) do
     bp = assigns.breakpoint
     styles = assigns.node["styles"]
@@ -1432,7 +1444,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         styles: styles,
         groups: groups,
         bp_info: Breakpoints.get(bp),
-        own_count: map_size(Map.get(styles, bp, %{}))
+        own_count: map_size(Map.get(styles, bp, %{})),
+        preview_keep: preview_keep(Map.get(styles, bp, %{}))
       )
 
     ~H"""
@@ -1458,7 +1471,13 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
           <.icon name="hero-x-mark" class="w-3.5 h-3.5" /> {gettext("Clear")}
         </button>
       </div>
-      <form id={"vb-style-#{@node["id"]}-#{@breakpoint}"} phx-change="style" phx-submit="noop">
+      <form
+        id={"vb-style-#{@node["id"]}-#{@breakpoint}"}
+        phx-change="style"
+        phx-submit="noop"
+        data-vb-keep={@preview_keep}
+        data-vb-no-change={gettext("No visible change on this element (no free space, or overridden)")}
+      >
         <section :for={group <- @groups} class="border-b border-base-300">
           <button
             type="button"
