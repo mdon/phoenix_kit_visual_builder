@@ -52,6 +52,25 @@ defmodule PhoenixKitVisualBuilder.Breakpoints do
   def get(key), do: Enum.find(@breakpoints, &(&1.key == key))
 
   @doc """
+  The media query that matches `key`'s screens and no others (for "hide on
+  Tablet" and the like, which must not cascade): `"(min-width:1025px)"`
+  for Desktop, `"(min-width:768px) and (max-width:1024px)"` for Tablet.
+  """
+  @spec only_query(String.t()) :: String.t()
+  def only_query(key) do
+    index = Enum.find_index(@breakpoints, &(&1.key == key))
+    bp = Enum.at(@breakpoints, index)
+    narrower = Enum.at(@breakpoints, index + 1)
+
+    [
+      narrower && "(min-width:#{narrower.max_width + 1}px)",
+      bp.max_width && "(max-width:#{bp.max_width}px)"
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.join(" and ")
+  end
+
+  @doc """
   The breakpoints `key` inherits from, nearest first: for `"mobile"` that is
   `["tablet", "base"]`, for `"base"` it is `[]`.
   """

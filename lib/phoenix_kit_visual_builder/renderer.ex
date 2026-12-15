@@ -24,6 +24,7 @@ defmodule PhoenixKitVisualBuilder.Renderer do
       node whose component is not installed (the public page leaves it out)
   """
 
+  alias PhoenixKitVisualBuilder.Breakpoints
   alias PhoenixKitVisualBuilder.Components
   alias PhoenixKitVisualBuilder.Style
 
@@ -51,8 +52,27 @@ defmodule PhoenixKitVisualBuilder.Renderer do
 
     %{
       html: root |> render_node(ctx) |> IO.iodata_to_binary(),
-      css: stylesheet(doc)
+      css: stylesheet(doc) <> hidden_rules(doc, target)
     }
+  end
+
+  # "Hide on Tablet": exactly that breakpoint's screens. On the canvas a
+  # hidden element stays, faded, so it can still be selected and shown.
+  defp hidden_rules(%{"root" => root}, target) do
+    decl =
+      if target == :editor,
+        do: "opacity:.35!important;outline:1px dashed #94a3b8!important;outline-offset:-1px",
+        else: "display:none!important"
+
+    root
+    |> collect()
+    |> Enum.flat_map(fn node -> Enum.map(node["hidden"] || [], &{&1, node["id"]}) end)
+    |> Enum.group_by(fn {bp, _} -> bp end, fn {_, id} -> ".vb-doc .vb-n-" <> id end)
+    |> Enum.sort_by(fn {bp, _} -> Enum.find_index(Breakpoints.keys(), &(&1 == bp)) end)
+    |> Enum.map_join(fn {bp, selectors} ->
+      "@media " <>
+        Breakpoints.only_query(bp) <> "{" <> Enum.join(selectors, ",") <> "{" <> decl <> "}}"
+    end)
   end
 
   @doc "Just the CSS of `doc`: baseline, variables, then every node's rules."

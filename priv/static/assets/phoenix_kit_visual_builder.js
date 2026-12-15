@@ -236,7 +236,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
 
       this.onKey = (e) => this.handleKey(e, document);
       this.onPointerMove = (e) => {
-        this.moveLongPress(e);
+        this.moveLongPress(e, false);
         this.pointerMove(e, false);
       };
       this.onPointerUp = (e) => {
@@ -254,6 +254,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.onContextMenu = (e) => this.pageContextMenu(e);
       this.onOutside = (e) => this.menuOutside(e);
       this.onWindowChange = () => this.closeMenu(false);
+      this.onScroll = (e) => {
+        const t = e.target;
+        if (this.menuState && !(t && t.closest && t.closest(".vb-cm"))) this.closeMenu(false);
+      };
       // Focus moving into the canvas frame also blurs the page's window
       // (a tap's release does that): only leaving the page closes the menu.
       this.onWindowBlur = () =>
@@ -275,6 +279,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       document.addEventListener("pointerdown", this.onOutside, true);
       window.addEventListener("resize", this.onWindowChange);
       window.addEventListener("blur", this.onWindowBlur);
+      document.addEventListener("scroll", this.onScroll, true);
       this.el.addEventListener("click", this.onClickCapture, true);
       window.addEventListener("pointermove", this.onPointerMove);
       window.addEventListener("pointerup", this.onPointerUp);
@@ -330,6 +335,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       document.removeEventListener("pointerdown", this.onOutside, true);
       window.removeEventListener("resize", this.onWindowChange);
       window.removeEventListener("blur", this.onWindowBlur);
+      document.removeEventListener("scroll", this.onScroll, true);
       window.removeEventListener("keydown", this.onKey);
       window.removeEventListener("pointermove", this.onPointerMove);
       window.removeEventListener("pointerup", this.onPointerUp);
@@ -390,7 +396,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         this.pointerDownFrame(e);
       });
       doc.addEventListener("pointermove", (e) => {
-        this.moveLongPress(e);
+        this.moveLongPress(e, true);
         this.pointerMove(e, true);
       });
       doc.addEventListener("pointerup", (e) => {
@@ -447,7 +453,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         this.renderSkipped = true;
       }
       if (this.hovered && !this.hovered.isConnected) this.hovered = null;
-      if (this.menuState) this.closeMenu(false);
+      if (this.menuState) {
+        const t = this.menuState.target;
+        if (t.surface === "node" && !this.nodeEl(t.id)) this.closeMenu(false);
+        else if (t.surface === "node") this.drawZone(t.id, t.zone);
+      }
       this.selected = selected;
       this.drawSelection();
       this.revealLayer(selected);
@@ -754,18 +764,23 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // A menu opened a moment ago by long-press or the menu key: this
     // contextmenu event is that same gesture's echo.
     menuEcho() {
-      return this.menuOpenedBy && Date.now() - this.menuOpenedBy < 1000;
+      const echo = this.menuOpenedBy && Date.now() - this.menuOpenedBy < 700;
+      if (echo) this.menuOpenedBy = null;
+      return echo;
     },
 
     frameContextMenu(e) {
+      // The echo of the menu key (Shift+F10 carries shiftKey) or a
+      // long-press: that menu is already open.
+      if (this.menuEcho() || this.drag) {
+        e.preventDefault();
+        return;
+      }
       if (e.shiftKey) return;
       if (this.editing && this.editing.contains(e.target)) return;
       const sel = this.win.getSelection();
       if (sel && !sel.isCollapsed && String(sel).trim() !== "") return;
-      if (this.drag || this.menuEcho()) {
-        e.preventDefault();
-        return;
-      }
+      this.cancelLongPress();
       e.preventDefault();
       const p = this.pagePoint(e, true);
       if (e.target.closest && e.target.closest(".vb-ov-bar")) {
@@ -794,6 +809,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     pageContextMenu(e) {
+      if (this.menuEcho() || this.drag) {
+        e.preventDefault();
+        return;
+      }
       if (e.shiftKey) return;
       const t = e.target;
       if (this.menuEl && this.menuEl.contains(t)) {
@@ -804,7 +823,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       const target = this.pageMenuTarget(t);
       if (!target) return;
       e.preventDefault();
-      if (this.drag || this.menuEcho()) return;
+      this.cancelLongPress();
       this.openMenu(target, { x: e.clientX, y: e.clientY }, t);
     },
 
@@ -823,26 +842,31 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         target = this.pageMenuTarget(e.target);
         if (!target) return;
       }
-      const start = { x: e.clientX, y: e.clientY };
       const point = this.pagePoint(e, fromFrame);
       const invoker = fromFrame ? null : e.target;
       this.longPress = {
-        start,
-        fromFrame,
+        start: point,
+        pointerId: e.pointerId,
         timer: setTimeout(() => {
           this.longPress = null;
+          if (this.drag) return;
           this.menuOpenedBy = Date.now();
           // The touch's release must not also click what is under it.
           this.suppressClick = true;
+          setTimeout(() => (this.suppressClick = false), 800);
           this.cancelPointer();
           this.openMenu(target, point, invoker, true);
         }, 500)
       };
     },
 
-    moveLongPress(e) {
+    // Screen pixels, whichever document the move comes from.
+    moveLongPress(e, fromFrame) {
       const lp = this.longPress;
-      if (lp && Math.hypot(e.clientX - lp.start.x, e.clientY - lp.start.y) > 8) this.cancelLongPress();
+      if (!lp) return;
+      if (e.pointerId !== lp.pointerId || this.drag) return this.cancelLongPress();
+      const p = this.pagePoint(e, fromFrame);
+      if (Math.hypot(p.x - lp.start.x, p.y - lp.start.y) > 8) this.cancelLongPress();
     },
 
     cancelLongPress() {
@@ -1306,7 +1330,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       for (const side of preview.sides || []) {
         if (preview.area === "radius") {
           const [v, h] = side.split("-");
-          const size = Math.max(px("border-" + side + "-radius"), 12 / (this.scale || 1));
+          const raw = cs.getPropertyValue("border-" + side + "-radius").trim().split(/\s+/)[0] || "0";
+          const radius = raw.endsWith("%") ? (parseFloat(raw) / 100) * Math.min(r.width, r.height) : parseFloat(raw) || 0;
+          // The browser shrinks radii that do not fit; so does the preview.
+          const size = Math.max(Math.min(radius, r.width / 2, r.height / 2), 12 / (this.scale || 1));
           parts.push({ left: h === "left" ? r.left : r.left + r.width - size, top: v === "top" ? r.top : r.top + r.height - size, width: size, height: size });
           continue;
         }
@@ -1349,10 +1376,12 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         this.escapedDrag = pointerId;
         return;
       }
-      if (this.menuState && this.menuEl && t && t.closest && t.closest(".vb-cm")) return;
-      if (this.menuState && e.key === "Escape") {
-        e.preventDefault();
-        this.closeMenu(true);
+      if (this.menuState) {
+        // Open, or still on its way: the editor's shortcuts wait.
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.closeMenu(true);
+        }
         return;
       }
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
@@ -1464,6 +1493,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     pointerMove(e, fromFrame) {
+      const owner = this.drag || this.pending;
+      if (owner && owner.pointerId != null && e.pointerId !== owner.pointerId) return;
       if (this.pending && !this.drag) {
         const p = this.pagePoint(e, fromFrame);
         const start = this.pending.inFrame
@@ -1481,6 +1512,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     beginDrag() {
+      this.cancelLongPress();
       const pending = this.pending;
       this.pending = null;
       try {
@@ -1534,6 +1566,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     pointerUp(e, _fromFrame) {
+      const owner = this.drag || this.pending;
+      if (owner && owner.pointerId != null && e.pointerId !== owner.pointerId) return;
       if (this.escapedDrag != null && e.pointerId === this.escapedDrag) {
         this.escapedDrag = null;
         this.suppressClick = true;

@@ -36,6 +36,9 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   alias PhoenixKitVisualBuilder.Tree
 
   @history_limit 100
+  # A real page is a few hundred kilobytes at most; this keeps a hostile
+  # demo visitor from making every render megabytes.
+  @max_doc_bytes 1_500_000
   @autosave_ms 700
   @default_open ~w(layout flex grid flex_child grid_child spacing typography)
 
@@ -134,19 +137,24 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     do: apply_change(socket, {:ok, tree, socket.assigns.selected})
 
   defp apply_change(socket, {:ok, tree, selected}) do
-    if tree == socket.assigns.tree do
-      socket
-    else
-      socket
-      |> assign(
-        past: Enum.take([socket.assigns.tree | socket.assigns.past], @history_limit),
-        future: [],
-        tree: tree,
-        selected: selected,
-        style_error: nil
-      )
-      |> schedule_save()
-      |> push_render()
+    cond do
+      tree == socket.assigns.tree ->
+        assign(socket, style_error: nil)
+
+      :erlang.external_size(tree) > @max_doc_bytes ->
+        put_flash(socket, :error, gettext("The page is too large for this change."))
+
+      true ->
+        socket
+        |> assign(
+          past: Enum.take([socket.assigns.tree | socket.assigns.past], @history_limit),
+          future: [],
+          tree: tree,
+          selected: selected,
+          style_error: nil
+        )
+        |> schedule_save()
+        |> push_render()
     end
   end
 
@@ -217,7 +225,12 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   @impl true
   def handle_event("canvas_ready", _params, socket) do
-    {:noreply, push_render(socket)}
+    # After a reconnect the hook may still show another screen size: the
+    # server's breakpoint is the one edits go to.
+    {:noreply,
+     socket
+     |> push_event("vb:breakpoint", %{bp: socket.assigns.breakpoint})
+     |> push_render()}
   end
 
   def handle_event("select", %{"id" => id}, socket) do
@@ -459,7 +472,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     {:noreply, assign(socket, tab: tab)}
   end
 
-  def handle_event("toggle_group", %{"group" => key}, socket) do
+  def handle_event("toggle_group", %{"group" => key}, socket)
+      when is_binary(key) and byte_size(key) <= 40 do
     groups = socket.assigns.open_groups
 
     groups =
@@ -585,7 +599,13 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   end
 
   def handle_event("var_change", %{"var" => params}, socket) when is_map(params) do
-    {:noreply, assign(socket, new_var: params)}
+    # Only text goes back into the form.
+    clean = fn v -> if is_binary(v), do: String.slice(v, 0, 400), else: "" end
+
+    {:noreply,
+     assign(socket,
+       new_var: %{"name" => clean.(params["name"]), "value" => clean.(params["value"])}
+     )}
   end
 
   def handle_event("var_add", %{"var" => %{"name" => name, "value" => value}}, socket)
@@ -808,6 +828,15 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     do: handle_event(action, %{}, socket)
 
   defp menu_editor_action(socket, _id, _action, _args, _params), do: {:noreply, socket}
+
+  # Changeset messages with their %{count} and the like filled in.
+  defp field_errors(field), do: Enum.map(field.errors, &interpolate/1)
+
+  defp interpolate({msg, opts}) do
+    Enum.reduce(opts, msg, fn {key, value}, acc ->
+      String.replace(acc, "%{#{key}}", fn _ -> to_string(value) end)
+    end)
+  end
 
   defp keep_selection(tree, id), do: if(Tree.find(tree, id), do: id, else: tree["root"]["id"])
 
@@ -1209,6 +1238,17 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         </span>
         <.icon name={layer_icon(@node)} class="w-4 h-4 shrink-0 opacity-80" />
         <span class="truncate">{layer_label(@node)}</span>
+        <span
+          :if={(@node["hidden"] || []) != []}
+          class="ms-auto shrink-0 opacity-60"
+          title={
+            gettext("Hidden on %{bps}",
+              bps: Enum.map_join(@node["hidden"], ", ", &Breakpoints.get(&1).label)
+            )
+          }
+        >
+          <.icon name="hero-eye-slash" class="w-3.5 h-3.5" />
+        </span>
       </div>
       <ul :if={@node["children"] != []} role="group" class="ps-3.5">
         <.layer :for={child <- @node["children"]} node={child} selected={@selected} />
@@ -1691,7 +1731,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium">{gettext("Title")}</span>
           <input type="text" name={@meta_form[:title].name} value={@meta_form[:title].value} class="input input-sm w-full" phx-debounce="600" />
-          <span :for={{msg, _} <- @meta_form[:title].errors} class="text-error text-xs">{msg}</span>
+          <span :for={msg <- field_errors(@meta_form[:title])} class="text-error text-xs">{msg}</span>
         </label>
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium">{gettext("Address")}</span>
@@ -1699,12 +1739,12 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
             <span class="text-base-content/60">/pages/</span>
             <input type="text" name={@meta_form[:slug].name} value={@meta_form[:slug].value} class="input input-sm w-full" phx-debounce="800" />
           </span>
-          <span :for={{msg, _} <- @meta_form[:slug].errors} class="text-error text-xs">{msg}</span>
+          <span :for={msg <- field_errors(@meta_form[:slug])} class="text-error text-xs">{msg}</span>
         </label>
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium">{gettext("Description (for search engines)")}</span>
           <textarea name={@meta_form[:description].name} class="textarea textarea-sm w-full" rows="3" phx-debounce="600">{@meta_form[:description].value}</textarea>
-          <span :for={{msg, _} <- @meta_form[:description].errors} class="text-error text-xs">{msg}</span>
+          <span :for={msg <- field_errors(@meta_form[:description])} class="text-error text-xs">{msg}</span>
         </label>
         <p
           :if={@doc.published && @meta_form[:slug].value not in [nil, @doc.slug]}

@@ -79,6 +79,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
            "props" => mod.default_props(),
            "styles" => Style.clean(mod.default_styles()),
            "classes" => [],
+           "hidden" => [],
            "children" => []
          }}
     end
@@ -168,9 +169,16 @@ defmodule PhoenixKitVisualBuilder.Tree do
       # Normalising cuts what is too deep or too large: refuse rather than
       # paste part of it.
       %{"root" => %{"children" => [clean]}} ->
-        if count_nodes(clean) < raw_count(node),
-          do: {:error, "this is too large or too deeply nested to paste"},
-          else: place_new(doc, reid(clean), target_id, position)
+        cond do
+          count_nodes(clean) < raw_count(node) ->
+            {:error, "this is too large or too deeply nested to paste"}
+
+          Enum.any?(do_flatten(clean, 0), fn {n, _} -> Components.get(n["type"]) == nil end) ->
+            {:error, "this contains a component that is not installed"}
+
+          true ->
+            place_new(doc, reid(clean), target_id, position)
+        end
 
       _ ->
         {:error, "this cannot be placed here"}
@@ -246,6 +254,9 @@ defmodule PhoenixKitVisualBuilder.Tree do
   def wrap(doc, id, type \\ "div") do
     with %{} <- find(doc, id) || {:error, "no such node"},
          true <- id != doc["root"]["id"] || {:error, "the page itself cannot be wrapped"},
+         true <-
+           (Components.get(type) && Components.get(type).insertable?() &&
+              Components.container?(type)) || {:error, "cannot wrap in that"},
          {:ok, wrapper} <- new_node(type),
          {:ok, doc} <- place(doc, wrapper, id, :before),
          {:ok, doc} <- move(doc, id, wrapper["id"], :inside) do
@@ -262,6 +273,9 @@ defmodule PhoenixKitVisualBuilder.Tree do
   def unwrap(doc, id) do
     with %{} = node <- find(doc, id) || {:error, "no such node"},
          %{} = parent <- parent(doc, id) || {:error, "the page itself cannot be unwrapped"},
+         true <-
+           Components.container?(node["type"]) ||
+             {:error, "only a container can be unwrapped"},
          :ok <- accepts_all(parent, node["children"]) do
       children =
         Enum.flat_map(parent["children"], fn
@@ -300,11 +314,21 @@ defmodule PhoenixKitVisualBuilder.Tree do
          true <-
            Components.accepts?(parent["type"], type) ||
              {:error, "#{label(parent["type"])} cannot contain #{label(type)}"},
-         :ok <- accepts_all(%{"type" => type}, node["children"]) do
+         :ok <- accepts_all(%{"type" => type}, node["children"]),
+         :ok <- keeps_text(node, mod) do
       update_node(doc, id, fn node ->
         {:ok, %{node | "type" => type, "props" => converted_props(node, mod)}}
       end)
     end
+  end
+
+  defp keeps_text(node, mod) do
+    old = Components.get(node["type"])
+    text = old && old.text_prop() && node["props"][old.text_prop()]
+
+    if is_binary(text) and text != "" and mod.text_prop() == nil,
+      do: {:error, "#{label(mod.type())} has no text: it would be lost"},
+      else: :ok
   end
 
   defp converted_props(node, mod) do
@@ -333,6 +357,28 @@ defmodule PhoenixKitVisualBuilder.Tree do
         _ -> {:ok, doc}
       end
     end
+  end
+
+  @doc "Hides (or shows) the node `id` on the screens of breakpoint `bp` only."
+  @spec put_hidden(doc(), String.t(), String.t(), boolean()) ::
+          {:ok, doc()} | {:error, String.t()}
+  def put_hidden(doc, id, bp, hidden?) do
+    cond do
+      not PhoenixKitVisualBuilder.Breakpoints.valid?(bp) ->
+        {:error, "unknown breakpoint"}
+
+      id == doc["root"]["id"] ->
+        {:error, "the page itself cannot be hidden"}
+
+      true ->
+        update_node(doc, id, &{:ok, toggle_hidden(&1, bp, hidden?)})
+    end
+  end
+
+  defp toggle_hidden(node, bp, hidden?) do
+    current = node["hidden"] || []
+    list = if hidden?, do: [bp | current], else: List.delete(current, bp)
+    Map.put(node, "hidden", clean_hidden(list))
   end
 
   @doc "Gives a subtree fresh ids throughout."
@@ -393,6 +439,10 @@ defmodule PhoenixKitVisualBuilder.Tree do
 
       value in [nil, ""] ->
         {:ok, Map.update(doc, "vars", %{}, &Map.delete(&1, name))}
+
+      not Map.has_key?(doc["vars"] || %{}, name) and
+          map_size(doc["vars"] || %{}) >= Style.max_vars() ->
+        {:error, "a page has at most #{Style.max_vars()} variables"}
 
       true ->
         with {:ok, value} <- Style.validate_value(value) do
@@ -509,13 +559,14 @@ defmodule PhoenixKitVisualBuilder.Tree do
   """
   @spec normalize(term()) :: doc()
   def normalize(%{"root" => %{} = root} = doc) do
-    {root, _seen, _count} = normalize_node(root, 0, MapSet.new(), 0)
-
     root =
       if root["type"] == "root" do
+        {root, _seen, _count} = normalize_node(root, 0, MapSet.new(), 0)
         root
       else
-        %{new_node!("root") | "children" => [root]}
+        # Wrapped in a root, the node starts one level down.
+        {node, _seen, _count} = normalize_node(root, 1, MapSet.new(), 1)
+        %{new_node!("root") | "children" => [node]}
       end
 
     %{"schema" => @schema, "vars" => Style.clean_vars(doc["vars"]), "root" => root}
@@ -531,6 +582,12 @@ defmodule PhoenixKitVisualBuilder.Tree do
   end
 
   defp clean_classes(_classes), do: []
+
+  # The breakpoints a node is hidden on, in breakpoint order.
+  defp clean_hidden(hidden) when is_list(hidden),
+    do: Enum.filter(PhoenixKitVisualBuilder.Breakpoints.keys(), &(&1 in hidden))
+
+  defp clean_hidden(_hidden), do: []
 
   defp normalize_node(node, depth, seen, count) when is_map(node) do
     type = node_type(node["type"])
@@ -555,6 +612,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
        "props" => normalize_props(type, node["props"]),
        "styles" => Style.clean(node["styles"]),
        "classes" => clean_classes(node["classes"]),
+       "hidden" => clean_hidden(node["hidden"]),
        "children" => Enum.reverse(children)
      }, seen, count}
   end
@@ -591,6 +649,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
     child_type = node_type(child_type)
 
     cond do
+      child_type == "root" -> false
       Components.get(parent_type) == nil -> true
       Components.get(child_type) == nil -> Components.container?(parent_type)
       true -> Components.accepts?(parent_type, child_type)

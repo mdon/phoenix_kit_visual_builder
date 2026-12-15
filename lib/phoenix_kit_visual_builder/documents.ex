@@ -115,7 +115,7 @@ defmodule PhoenixKitVisualBuilder.Documents do
   def update_meta(%Document{} = doc, attrs, actor_uuid \\ nil) do
     doc
     |> Document.meta_changeset(attrs |> stringify() |> Map.put("updated_by_uuid", actor_uuid))
-    |> repo().update()
+    |> repo().update(stale_error_field: :uuid)
     |> case do
       {:ok, doc} -> {:ok, normalize(doc)}
       error -> error
@@ -204,7 +204,7 @@ defmodule PhoenixKitVisualBuilder.Documents do
   def unpublish(%Document{} = doc, actor_uuid \\ nil) do
     doc
     |> Ecto.Changeset.change(published: nil, published_revision: nil, published_at: nil)
-    |> repo().update()
+    |> repo().update(stale_error_field: :uuid)
     |> case do
       {:ok, doc} ->
         log("visual_builder.document_unpublished", doc, actor_uuid)

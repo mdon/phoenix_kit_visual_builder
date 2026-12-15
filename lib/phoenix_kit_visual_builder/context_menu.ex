@@ -44,6 +44,7 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   alias PhoenixKitVisualBuilder.{Breakpoints, Components, Style, StyleSchema, Tree}
 
   @edges ~w(top right bottom left)
+  @border_parts ~w(border-width border-style border-color)
   @corners ~w(top-left top-right bottom-right bottom-left)
 
   @space_presets ~w(0 4px 8px 12px 16px 24px 32px 48px 64px)
@@ -332,25 +333,33 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     ])
   end
 
-  # Elementor's "Hide on Mobile": display none at this breakpoint only.
-  defp hide_item(state, node) do
-    bp = state.breakpoint
-    label = Breakpoints.get(bp).label
+  # Elementor's "Hide on Mobile": each screen size on its own, without
+  # touching the element's display (showing it again restores its layout).
+  defp hide_item(_state, node) do
+    hidden = node["hidden"] || []
 
-    case get_in(node, ["styles", bp, "display"]) do
-      "none" ->
-        item(gettext("Show on %{bp}", bp: label), "style", %{"set" => %{"display" => ""}})
+    items =
+      Enum.map(Breakpoints.all(), fn bp ->
+        on? = bp.key in hidden
 
-      _ ->
         item(
-          if(bp == Breakpoints.base(),
-            do: gettext("Hide on all screens"),
-            else: gettext("Hide on %{bp}", bp: label)
-          ),
-          "style",
-          %{"set" => %{"display" => "none"}}
+          gettext("Show on %{bp}", bp: bp.label),
+          "hide",
+          %{"bp" => bp.key, "hidden" => not on?},
+          checked: not on?
         )
-    end
+      end)
+
+    hint =
+      case hidden do
+        [] ->
+          nil
+
+        list ->
+          gettext("hidden on %{bps}", bps: Enum.map_join(list, ", ", &Breakpoints.get(&1).label))
+      end
+
+    submenu(gettext("Visibility"), items, hint: hint)
   end
 
   @backgrounds [
@@ -501,10 +510,30 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
       ),
       both_sides_menu(gettext("Padding · inside"), "padding", [vertical, horizontal], styles, bp),
       both_sides_menu(gettext("Margin · outside"), "margin", [vertical, horizontal], styles, bp),
-      item(gettext("Clip content to the corners"), "style", %{"set" => %{"overflow" => "hidden"}},
-        checked: effective(styles, bp, "overflow") == "hidden"
-      )
+      clip_item(styles, bp)
     ]
+  end
+
+  defp clip_item(styles, bp) do
+    on? = effective(styles, bp, "overflow") == "hidden"
+    own? = get_in(styles, [bp, "overflow"]) == "hidden"
+
+    # Off: drop our own value, or override an inherited one.
+    value =
+      cond do
+        not on? ->
+          "hidden"
+
+        own? and Map.get(Style.effective(Map.delete(styles, bp), bp), "overflow") != "hidden" ->
+          ""
+
+        true ->
+          "visible"
+      end
+
+    item(gettext("Clip content to the corners"), "style", %{"set" => %{"overflow" => value}},
+      checked: on?
+    )
   end
 
   # One side (or corner) of a four-sided property: presets, "all sides",
@@ -534,7 +563,7 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
       ),
       item(gettext("Reset this side"), "style", %{"set" => %{longhand => ""}},
         disabled: not own_longhand?,
-        hint: inherited_hint(styles, bp, shorthand, side)
+        hint: reset_hint(styles, bp, shorthand, side)
       ),
       item(gettext("Custom…"), "inspect", %{"group" => group_of(shorthand), "prop" => longhand})
     ]
@@ -587,8 +616,19 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     shorthand
     |> sides_of()
     |> Map.new(&{longhand(shorthand, &1), ""})
-    |> Map.put(shorthand, value || "")
+    |> Map.merge(if shorthand == "border", do: Map.new(@border_parts, &{&1, ""}), else: %{})
+    |> Map.put(shorthand, all_value(shorthand, value || ""))
   end
+
+  # One corner's `8px 4px` (horizontal, vertical) is `8px / 4px` for all four.
+  defp all_value("border-radius", value) do
+    case split_top_level(value) do
+      [h, v] -> h <> " / " <> v
+      _ -> value
+    end
+  end
+
+  defp all_value(_shorthand, value), do: value
 
   @doc """
   The value of one side of a four-sided property at `bp`, after
@@ -598,6 +638,8 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   """
   @spec side_value(map(), String.t(), String.t(), String.t()) ::
           {String.t(), :own | {:inherited, String.t()}} | nil
+  def side_value(styles, bp, "border", side), do: border_side(styles, bp, side)
+
   def side_value(styles, bp, shorthand, side) do
     longhand = longhand(shorthand, side)
 
@@ -615,16 +657,94 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     end)
   end
 
-  defp pick_side(value, "border", _side, origin), do: {value, origin}
-
   defp pick_side(value, shorthand, side, origin) do
-    # `border-radius: 8px / 4px` (elliptical): show it whole.
-    if String.contains?(value, "/") do
-      {value, origin}
-    else
-      index = Enum.find_index(sides_of(shorthand), &(&1 == side))
-      {nth_side(split_top_level(value), index, value), origin}
-    end
+    index = Enum.find_index(sides_of(shorthand), &(&1 == side))
+
+    picked =
+      case split_slash(value) do
+        # `border-radius: 8px 16px / 4px`: each half has its own 1-4 values.
+        [h, v] when shorthand == "border-radius" ->
+          nth_side(split_top_level(h), index, h) <> " " <> nth_side(split_top_level(v), index, v)
+
+        _ ->
+          nth_side(split_top_level(value), index, value)
+      end
+
+    {picked, origin}
+  end
+
+  # Splits on a "/" outside parentheses (not the one in `calc(1px / 2)`).
+  defp split_slash(value) do
+    {parts, cur, _} =
+      value
+      |> String.graphemes()
+      |> Enum.reduce({[], "", 0}, fn
+        "(", {p, c, d} -> {p, c <> "(", d + 1}
+        ")", {p, c, d} -> {p, c <> ")", max(d - 1, 0)}
+        "/", {p, c, 0} -> {[String.trim(c) | p], "", 0}
+        ch, {p, c, d} -> {p, c <> ch, d}
+      end)
+
+    Enum.reverse([String.trim(cur) | parts])
+  end
+
+  # A border side as the browser computes it: Desktop's declarations, then
+  # each narrower breakpoint's, each in the order the stylesheet writes them
+  # (`border`, `border-width`/`-style`/`-color`, then `border-top` …).
+  defp border_side(styles, bp, side) do
+    chain = Enum.reverse([bp | Breakpoints.ancestors(bp)])
+    index = Enum.find_index(@edges, &(&1 == side))
+
+    {state, origin} =
+      Enum.reduce(chain, {%{}, nil}, fn at, {state, origin} ->
+        decls = Map.get(styles, at, %{})
+
+        case border_steps(decls, side, index) do
+          [] ->
+            {state, origin}
+
+          steps ->
+            {Enum.reduce(steps, state, & &1.(&2)), if(at == bp, do: :own, else: {:inherited, at})}
+        end
+      end)
+
+    if origin, do: {border_text(state), origin}
+  end
+
+  # The declarations at one breakpoint that touch this side, in the order
+  # the stylesheet writes them, as functions of the side's state.
+  defp border_steps(decls, side, index) do
+    part = fn key -> fn v -> &Map.put(&1, key, nth_side(split_top_level(v), index, v)) end end
+
+    [
+      {"border", fn v -> fn _ -> parse_border(v) end end},
+      {"border-width", part.(:w)},
+      {"border-style", part.(:s)},
+      {"border-color", part.(:c)},
+      {"border-" <> side, fn v -> fn _ -> parse_border(v) end end}
+    ]
+    |> Enum.filter(fn {prop, _} -> Map.has_key?(decls, prop) end)
+    |> Enum.map(fn {prop, make} -> make.(decls[prop]) end)
+  end
+
+  @border_styles ~w(none hidden dotted dashed solid double groove ridge inset outset)
+
+  defp parse_border(value) do
+    value
+    |> split_top_level()
+    |> Enum.reduce(%{w: "medium", s: "none", c: nil}, fn token, acc ->
+      cond do
+        token in @border_styles -> %{acc | s: token}
+        Regex.match?(~r/\A(-?[\d.]+[a-z%]*|thin|medium|thick)\z/, token) -> %{acc | w: token}
+        true -> %{acc | c: token}
+      end
+    end)
+  end
+
+  defp border_text(%{s: s}) when s in [nil, "none", "hidden"], do: "none"
+
+  defp border_text(state) do
+    [state[:w] || "medium", state[:s], state[:c]] |> Enum.filter(& &1) |> Enum.join(" ")
   end
 
   # CSS's one-to-four-value rule: top, right, bottom, left (or the corners
@@ -663,16 +783,18 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   defp value_hint({value, {:inherited, from}}),
     do: "#{value} · #{Breakpoints.get(from).label}"
 
-  defp inherited_hint(styles, bp, shorthand, side) do
-    case Breakpoints.ancestors(bp) do
-      [] ->
-        nil
+  defp reset_hint(styles, bp, shorthand, side) do
+    longhand = longhand(shorthand, side)
 
-      [parent_bp | _] ->
-        case side_value(styles, parent_bp, shorthand, side) do
-          nil -> nil
-          {value, _} -> gettext("back to %{value}", value: value)
-        end
+    without =
+      case styles do
+        %{^bp => decls} -> Map.put(styles, bp, Map.delete(decls, longhand))
+        _ -> styles
+      end
+
+    case side_value(without, bp, shorthand, side) do
+      nil -> gettext("back to unset")
+      {value, _} -> gettext("back to %{value}", value: value)
     end
   end
 
@@ -722,12 +844,15 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
       end
 
     [
-      item(gettext("Reset on %{bp}", bp: bp_label), "style", %{"set" => %{prop => ""}},
-        disabled: not match?({:own, _}, source),
+      item(
+        gettext("Reset on %{bp}", bp: bp_label),
+        "style",
+        %{"set" => Map.new([prop | StyleSchema.sides(prop)], &{&1, ""})},
+        disabled: not own_any?(styles, bp, prop),
         hint: inherited_value_hint(source, styles, bp, prop)
       ),
       item(gettext("Use on all screens"), "promote", %{"prop" => prop},
-        disabled: value == nil or not overridden?(styles, bp, prop),
+        disabled: value == nil or promote_noop?(styles, prop, value),
         hint: value
       ),
       sep(),
@@ -743,11 +868,19 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     |> Enum.filter(& &1)
   end
 
-  # Whether any breakpoint other than Desktop sets the property, or this
-  # breakpoint is not Desktop: otherwise "all screens" changes nothing.
-  defp overridden?(styles, bp, prop) do
-    bp != Breakpoints.base() or
-      Enum.any?(tl(Breakpoints.keys()), &Map.has_key?(Map.get(styles, &1, %{}), prop))
+  defp own_any?(styles, bp, prop) do
+    decls = Map.get(styles, bp, %{})
+    Enum.any?([prop | StyleSchema.sides(prop)], &Map.has_key?(decls, &1))
+  end
+
+  # "All screens" would change nothing: Desktop already has exactly this
+  # value and nothing (no side, no narrower breakpoint) overrides it.
+  defp promote_noop?(styles, prop, value) do
+    sides = StyleSchema.sides(prop)
+    base = Map.get(styles, Breakpoints.base(), %{})
+
+    base[prop] == value and not Enum.any?(sides, &Map.has_key?(base, &1)) and
+      not Enum.any?(tl(Breakpoints.keys()), &own_any?(styles, &1, prop))
   end
 
   defp inherited_value_hint({:own, _}, styles, bp, prop) do
@@ -889,7 +1022,9 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   end
 
   # "Use on all screens": the value seen at this breakpoint becomes the
-  # Desktop value and every narrower override of it goes, in one step.
+  # Desktop value and everything that overrides it goes (narrower
+  # breakpoints' values, and for padding and the like every single side),
+  # in one step.
   defp do_run(tree, id, bp, "promote", %{"prop" => prop}) when is_binary(prop) do
     node = Tree.find(tree, id)
 
@@ -898,17 +1033,27 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
         {:error, gettext("Nothing to use.")}
 
       value ->
-        Breakpoints.keys()
-        |> tl()
-        |> Enum.reduce_while(Tree.put_style(tree, id, Breakpoints.base(), prop, value), fn
-          at, {:ok, tree} -> {:cont, Tree.put_style(tree, id, at, prop, nil)}
-          _at, error -> {:halt, error}
+        sides = StyleSchema.sides(prop)
+        [base | narrower] = Breakpoints.keys()
+
+        clears =
+          for(at <- narrower, p <- [prop | sides], do: {at, p}) ++ for(p <- sides, do: {base, p})
+
+        clears
+        |> Enum.reduce_while(Tree.put_style(tree, id, base, prop, value), fn
+          {at, p}, {:ok, tree} -> {:cont, Tree.put_style(tree, id, at, p, nil)}
+          _step, error -> {:halt, error}
         end)
         |> case do
           {:ok, tree} -> {:ok, tree, id}
           error -> error
         end
     end
+  end
+
+  defp do_run(tree, id, _bp, "hide", %{"bp" => at, "hidden" => hidden?})
+       when is_binary(at) and is_boolean(hidden?) do
+    with {:ok, tree} <- Tree.put_hidden(tree, id, at, hidden?), do: {:ok, tree, id}
   end
 
   defp do_run(_tree, _id, _bp, action, _args)

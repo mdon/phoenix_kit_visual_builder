@@ -83,12 +83,35 @@ defmodule PhoenixKitVisualBuilder.Style do
       Regex.match?(~r/[;{}<>\\@!]|\/\*|\*\/|[\x00-\x1f\x7f]/u, value) ->
         {:error, "value contains a character that is not allowed"}
 
+      not brackets_balanced?(value) ->
+        {:error, "unbalanced brackets"}
+
       true ->
         check_structure(value)
     end
   end
 
   def validate_value(_value), do: {:error, "value must be text"}
+
+  # Square brackets (grid line names) must pair up outside quotes: an open
+  # one would swallow the rest of the stylesheet.
+  defp brackets_balanced?(value) do
+    value
+    |> String.to_charlist()
+    |> Enum.reduce_while({nil, 0}, fn
+      q, {nil, d} when q in [?", ?'] -> {:cont, {q, d}}
+      q, {q, d} -> {:cont, {nil, d}}
+      _c, {quote, d} when quote != nil -> {:cont, {quote, d}}
+      ?[, {nil, d} -> {:cont, {nil, d + 1}}
+      ?], {nil, 0} -> {:halt, :error}
+      ?], {nil, d} -> {:cont, {nil, d - 1}}
+      _c, acc -> {:cont, acc}
+    end)
+    |> case do
+      {_quote, 0} -> true
+      _ -> false
+    end
+  end
 
   @global_keywords ~w(inherit initial unset revert)
 
@@ -109,19 +132,33 @@ defmodule PhoenixKitVisualBuilder.Style do
 
   @var_name ~r/\A[a-z][a-z0-9-]{0,39}\z/
 
+  @max_vars 100
+
+  @doc "The most variables a document keeps."
+  @spec max_vars() :: pos_integer()
+  def max_vars, do: @max_vars
+
   @doc """
   Cleans a document's CSS variables: names are lower-case words joined by
-  hyphens (rendered as `--vb-<name>`), values meet `validate_value/1`.
+  hyphens (rendered as `--vb-<name>`), values meet `validate_value/1`; at
+  most #{@max_vars} are kept.
   """
   @spec clean_vars(term()) :: %{optional(String.t()) => String.t()}
   def clean_vars(vars) when is_map(vars) do
-    for {name, value} <- vars, is_binary(name), Regex.match?(@var_name, name), reduce: %{} do
-      acc ->
+    vars
+    |> Enum.sort()
+    |> Enum.take(@max_vars * 2)
+    |> Enum.filter(fn {name, _} -> is_binary(name) and Regex.match?(@var_name, name) end)
+    |> Enum.reduce(%{}, fn
+      _pair, acc when map_size(acc) >= @max_vars ->
+        acc
+
+      {name, value}, acc ->
         case validate_value(value) do
           {:ok, value} -> Map.put(acc, name, value)
           {:error, _} -> acc
         end
-    end
+    end)
   end
 
   def clean_vars(_vars), do: %{}

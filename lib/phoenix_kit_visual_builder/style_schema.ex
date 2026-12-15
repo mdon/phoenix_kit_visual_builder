@@ -327,6 +327,17 @@ defmodule PhoenixKitVisualBuilder.StyleSchema do
   @spec keywords(String.t()) :: [String.t()] | nil
   def keywords(prop), do: Map.get(@keywords, prop)
 
+  @sides Enum.reduce(@groups, %{}, fn group, acc ->
+           Enum.reduce(group.controls, acc, fn
+             %{prop: prop, sides: sides}, acc -> Map.put(acc, prop, sides)
+             _control, acc -> acc
+           end)
+         end)
+
+  @doc "The longhands a four-sided control edits with `prop` (`padding-top` …), or `[]`."
+  @spec sides(String.t()) :: [String.t()]
+  def sides(prop), do: Map.get(@sides, prop, [])
+
   @doc "Whether a document may carry `prop`."
   @spec allowed_property?(term()) :: boolean()
   def allowed_property?(prop) when is_binary(prop), do: prop in @properties
