@@ -892,7 +892,9 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       };
       // A new primary press: that release was lost (an OS gesture took it).
       const fresh = (e) => {
-        if (e.pointerId === pointerId || e.isPrimary === false) return;
+        // The held finger cannot press again, so any primary press is new
+        // (pointer ids may be reused).
+        if (e.isPrimary === false) return;
         off();
         this.suppressClick = false;
       };
@@ -1499,8 +1501,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       // and so is a drag whose release never arrived (a second finger
       // is not primary and leaves the drag alone).
       if (e.isPrimary !== false) this.escapedDrag = null;
-      if (e.button !== 0) return;
       this.abandonStale(e);
+      if (e.button !== 0) return;
       const handle = e.target.closest("[data-vb-drag]");
       if (!handle || !this.el.contains(handle)) return;
       const kind = handle.getAttribute("data-vb-drag");
@@ -1524,8 +1526,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       // and so is a drag whose release never arrived (a second finger
       // is not primary and leaves the drag alone).
       if (e.isPrimary !== false) this.escapedDrag = null;
-      if (e.button !== 0) return;
       this.abandonStale(e);
+      if (e.button !== 0) return;
       const handle = e.target.closest && e.target.closest('.vb-ov-bar button[data-act="move"]');
       if (!handle || !this.selected) return;
       e.preventDefault();
@@ -1568,13 +1570,13 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.drawDrop(this.drag.target);
     },
 
-    // A primary press means every earlier press has ended (a mouse reuses
-    // its pointer id, so the id cannot tell).
+    // A new primary press means every earlier press has ended (a mouse
+    // reuses its pointer id, so the id cannot tell), whatever the device.
     abandonStale(e) {
       const owner = this.drag || this.pending;
       if (!owner || e.isPrimary === false) return;
-      // A touch drag survives a mouse click, and the other way round.
-      if (owner.pointerType && e.pointerType && owner.pointerType !== e.pointerType) return;
+      // The left button still held: another button chorded into this drag.
+      if (e.pointerType === "mouse" && owner.pointerType === "mouse" && e.buttons & 1 && e.button !== 0) return;
       this.cancelPointer();
     },
 

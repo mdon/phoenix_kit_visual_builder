@@ -488,6 +488,58 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
     assert hint.(doc, "mobile", "border-top") == "8px solid red · Tablet"
   end
 
+  # ── Round 7 ─────────────────────────────────────────────────────────
+
+  test "R24 zero widths, dropped declarations do not count, variables in hints", ctx do
+    side = &ContextMenu.side_value(&1, "tablet", "border", "top")
+
+    for zero <- ~w(0 0.0 +0 -0 .0 0e0 0.0e2) do
+      assert side.(%{"tablet" => %{"border" => "#{zero} solid red"}}) ==
+               {"#{zero} solid red", :own}
+    end
+
+    # `border-width: 8` is dropped: Desktop's border shows, from Desktop.
+    styles = %{"base" => %{"border" => "2px solid #000"}, "tablet" => %{"border-width" => "8"}}
+    assert side.(styles) == {"2px solid #000", {:inherited, "base"}}
+
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"border-top" => "2px solid red"},
+        "tablet" => %{"border-width" => "8"}
+      })
+
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "tablet", "promote", %{"prop" => "border"})
+
+    assert Map.take(styles(doc, ctx.div)["base"], StyleSchema.border_family()) == %{
+             "border-top" => "2px solid red"
+           }
+
+    # A variable with a dropped-looking token is the browser's call.
+    assert side.(%{
+             "base" => %{"border" => "2px solid #000"},
+             "tablet" => %{"border" => "var(--x) 8"}
+           }) == nil
+
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "tablet" => %{"border" => "var(--b)", "border-top" => "1px solid red"}
+      })
+
+    menu =
+      ContextMenu.build(%{tree: doc, selected: ctx.div, breakpoint: "tablet"}, %{
+        "surface" => "prop",
+        "prop" => "border-top"
+      })
+
+    reset =
+      Enum.find(
+        menu["items"],
+        &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Reset on"))
+      )
+
+    assert reset["hint"] == "from border · Tablet"
+  end
+
   describe "editor (demo)" do
     defp state(view), do: :sys.get_state(view.pid).socket.assigns
 

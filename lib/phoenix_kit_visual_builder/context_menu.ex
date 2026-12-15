@@ -736,22 +736,22 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
       {"border-color", :c},
       {"border-" <> side, :all}
     ]
-    |> Enum.filter(fn {prop, _} -> Map.has_key?(decls, prop) end)
+    # A declaration the browser drops does not count, not even as origin.
+    |> Enum.filter(fn {prop, key} ->
+      Map.has_key?(decls, prop) and not dropped?(key, decls[prop])
+    end)
     |> Enum.map(fn {prop, key} -> &border_step(&1, key, decls[prop], index) end)
   end
 
   @bare_number ~r/\A[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\z/i
-  @length ~r/\A([+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?[a-z%]+|0|thin|medium|thick)\z/
+  @length ~r/\A([+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?[a-z%]+|thin|medium|thick)\z/
 
   @border_styles ~w(none hidden dotted dashed solid double groove ridge inset outset)
 
   # One declaration applied to a side's state: a whole shorthand replaces
   # it; a part (`border-width: 1px 2px`) sets this side's piece.
-  # A declaration the browser drops (a unitless width such as `8`) changes
-  # nothing.
   defp border_step(state, key, value, index) do
     cond do
-      dropped?(key, value) -> state
       key == :all -> parse_border(value)
       state == :unknown -> :unknown
       opaque?(value) -> :unknown
@@ -759,13 +759,19 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     end
   end
 
+  # The browser drops a declaration with a unitless non-zero width
+  # (`border-width: 8`). A variable decides only when used, so not here.
   defp dropped?(key, value) when key in [:all, :w] do
-    value
-    |> split_top_level()
-    |> Enum.any?(&(Regex.match?(@bare_number, &1) and not Regex.match?(~r/\A[+-]?0*\.?0*\z/, &1)))
+    not opaque?(value) and
+      value |> split_top_level() |> Enum.any?(&(bare_number?(&1) and not zero?(&1)))
   end
 
   defp dropped?(_key, _value), do: false
+
+  defp bare_number?(token), do: Regex.match?(@bare_number, token)
+
+  # `0`, `0.0`, `-0`, `.0`, `0e5`: a zero needs no unit.
+  defp zero?(token), do: Regex.match?(~r/\A[+-]?(0+\.?0*|\.0+)(e[+-]?\d+)?\z/i, token)
 
   defp side_part(:s, v, index), do: String.downcase(nth_side(split_top_level(v), index, v))
   defp side_part(_key, v, index), do: nth_side(split_top_level(v), index, v)
@@ -794,7 +800,7 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
 
     cond do
       lower in @border_styles -> %{acc | s: lower}
-      Regex.match?(@length, lower) -> %{acc | w: token}
+      Regex.match?(@length, lower) or (bare_number?(lower) and zero?(lower)) -> %{acc | w: token}
       String.starts_with?(lower, @width_functions) -> %{acc | w: token}
       true -> %{acc | c: token}
     end
@@ -947,9 +953,14 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     cleared = Map.update(styles, bp, %{}, &Map.drop(&1, [prop | StyleSchema.covers(prop)]))
 
     case {Style.source(cleared, bp, prop), border_edge(prop)} do
-      {{:inherited, from, v}, _} -> "#{v} · #{Breakpoints.get(from).label}"
-      {_, edge} when edge != nil -> border_hint(border_side(cleared, bp, edge))
-      _ -> shorthand_hint(cleared, bp, prop)
+      {{:inherited, from, v}, _} ->
+        "#{v} · #{Breakpoints.get(from).label}"
+
+      {_, edge} when edge != nil ->
+        border_hint(border_shown(cleared, bp, edge), cleared, bp, edge)
+
+      _ ->
+        shorthand_hint(cleared, bp, prop)
     end
   end
 
@@ -958,9 +969,16 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   defp border_edge("border-" <> edge) when edge in @edges, do: edge
   defp border_edge(_prop), do: nil
 
-  defp border_hint(nil), do: gettext("unset")
-  defp border_hint({text, :own}), do: text
-  defp border_hint({text, {:inherited, at}}), do: "#{text} · #{Breakpoints.get(at).label}"
+  # A variable decides the side: name the declaration that holds it.
+  defp border_hint(:unknown, styles, bp, edge), do: shorthand_hint(styles, bp, "border-" <> edge)
+  defp border_hint(nil, _styles, _bp, _edge), do: gettext("unset")
+
+  defp border_hint(_text, styles, bp, edge) do
+    case border_side(styles, bp, edge) do
+      {text, :own} -> text
+      {text, {:inherited, at}} -> "#{text} · #{Breakpoints.get(at).label}"
+    end
+  end
 
   # Left to a shorthand (here or wider): name it.
   defp shorthand_hint(styles, bp, prop) do
