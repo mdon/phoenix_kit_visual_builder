@@ -224,7 +224,7 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
     st = styles(doc, ctx.div)
 
     assert Map.take(st["base"], ~w(border border-width border-style border-color)) ==
-             %{"border" => "2px dashed #000", "border-width" => "8px"}
+             %{"border" => "8px dashed #000"}
 
     assert Map.keys(st) == ["base"]
 
@@ -297,6 +297,130 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
     assert {:ok, doc, _} = Tree.unwrap(doc, "gone1")
     assert [%{"type" => "paragraph"}] = doc["root"]["children"]
     _ = ctx
+  end
+
+  # ── Round 5 ─────────────────────────────────────────────────────────
+
+  test "R17 every allowed shorthand hides the wider longhands it resets", ctx do
+    cases = [
+      {"row-gap", "8px", "gap", "24px"},
+      {"flex-direction", "column", "flex-flow", "row wrap"},
+      {"top", "10px", "inset", "0"},
+      {"background-color", "#fff", "background", "none"},
+      {"font-size", "20px", "font", "12px serif"},
+      {"align-items", "center", "place-items", "start"},
+      {"grid-template-columns", "1fr", "grid", "auto / 1fr 1fr"},
+      {"grid-column", "1", "grid-area", "2 / 2"},
+      {"border-top", "2px solid red", "border-width", "8px"}
+    ]
+
+    for {long, lv, short, sv} <- cases do
+      doc = put_styles(ctx.doc, ctx.div, %{"base" => %{long => lv}, "tablet" => %{short => sv}})
+      st = styles(doc, ctx.div)
+      refute Map.has_key?(Style.effective(st, "tablet"), long), "#{short} should hide #{long}"
+      assert Style.source(st, "mobile", long) == :unset
+    end
+  end
+
+  test "R18 promoting a border keeps exactly what the screen shows", ctx do
+    side = fn doc, bp, s -> ContextMenu.side_value(styles(doc, ctx.div), bp, "border", s) end
+
+    # Desktop border + top; Tablet colour: Tablet shows a blue top.
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"border" => "1px solid black", "border-top" => "2px solid red"},
+        "tablet" => %{"border-color" => "blue"}
+      })
+
+    before = for s <- ~w(top right bottom left), do: elem(side.(doc, "tablet", s), 0)
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "tablet", "promote", %{"prop" => "border"})
+
+    for bp <- Breakpoints.keys() do
+      assert for(s <- ~w(top right bottom left), do: elem(side.(doc, bp, s), 0)) == before
+    end
+
+    # Mobile width over Tablet top: promoting the side keeps Mobile's look.
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"border" => "1px solid blue"},
+        "mobile" => %{"border-width" => "8px", "border-top" => "2px solid red"}
+      })
+
+    before = for s <- ~w(top right bottom left), do: elem(side.(doc, "mobile", s), 0)
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "mobile", "promote", %{"prop" => "border-top"})
+    assert for(s <- ~w(top right bottom left), do: elem(side.(doc, "mobile", s), 0)) == before
+
+    # A variable: nothing to promote.
+    doc = put_styles(ctx.doc, ctx.div, %{"mobile" => %{"border" => "var(--vb-b)"}})
+    assert {:error, _} = ContextMenu.run(doc, ctx.div, "mobile", "promote", %{"prop" => "border"})
+  end
+
+  test "R19 promote a gap over a narrower shorthand, and a shorthand set only by its sides",
+       ctx do
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"row-gap" => "8px"},
+        "tablet" => %{"gap" => "24px"}
+      })
+
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "tablet", "promote", %{"prop" => "gap"})
+    st = styles(doc, ctx.div)
+    for bp <- Breakpoints.keys(), do: assert(Style.effective(st, bp)["gap"] == "24px")
+    for bp <- Breakpoints.keys(), do: refute(Map.has_key?(Style.effective(st, bp), "row-gap"))
+
+    doc = put_styles(ctx.doc, ctx.div, %{"mobile" => %{"padding-top" => "8px"}})
+    state = %{tree: doc, selected: ctx.div, breakpoint: "mobile"}
+    menu = ContextMenu.build(state, %{"surface" => "prop", "prop" => "padding"})
+    refute Enum.find(menu["items"], &(&1["label"] == "Use on all screens"))["disabled"]
+  end
+
+  test "R20 reset hint names the shorthand that stays; unwrap of a missing component is offered",
+       ctx do
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"padding-top" => "40px"},
+        "tablet" => %{"padding" => "12px", "padding-top" => "8px"}
+      })
+
+    menu =
+      ContextMenu.build(%{tree: doc, selected: ctx.div, breakpoint: "tablet"}, %{
+        "surface" => "prop",
+        "prop" => "padding-top"
+      })
+
+    reset =
+      Enum.find(
+        menu["items"],
+        &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Reset on"))
+      )
+
+    assert reset["hint"] == "from padding"
+
+    doc =
+      Tree.normalize(%{
+        "root" => %{
+          "type" => "root",
+          "children" => [
+            %{"type" => "x.gone", "id" => "gone1", "children" => [%{"type" => "paragraph"}]}
+          ]
+        }
+      })
+
+    menu =
+      ContextMenu.build(%{tree: doc, selected: "gone1", breakpoint: "base"}, %{
+        "surface" => "node",
+        "id" => "gone1"
+      })
+
+    arrange = Enum.find(menu["items"], &(&1["label"] == "Arrange"))
+
+    unwrap =
+      Enum.find(
+        arrange["items"],
+        &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Unwrap"))
+      )
+
+    refute unwrap["disabled"]
   end
 
   describe "editor (demo)" do

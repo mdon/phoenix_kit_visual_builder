@@ -394,10 +394,11 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   defp structure_menu(node, parent) do
     siblings = if parent, do: Enum.map(parent["children"], & &1["id"]), else: []
     index = Enum.find_index(siblings, &(&1 == node["id"]))
-    container? = Components.container?(node["type"])
+    # A box whose component is not installed can be unwrapped too.
+    unwrappable? = Components.container?(node["type"]) or Components.get(node["type"]) == nil
 
     can_unwrap =
-      container? and parent != nil and
+      unwrappable? and parent != nil and
         Enum.all?(node["children"], &Components.accepts?(parent["type"], &1["type"]))
 
     submenu(gettext("Arrange"), [
@@ -692,25 +693,37 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   # each narrower breakpoint's, each in the order the stylesheet writes them
   # (`border`, `border-width`/`-style`/`-color`, then `border-top` …).
   defp border_side(styles, bp, side) do
+    case border_cascade(styles, bp, side) do
+      {state, origin} when origin != nil and state != :unknown -> {border_text(state), origin}
+      _ -> nil
+    end
+  end
+
+  # What the browser shows on one side at `bp`: its text, `nil` when no
+  # border property reaches it, `:unknown` for a variable or CSS-wide keyword.
+  defp border_shown(styles, bp, side) do
+    case border_cascade(styles, bp, side) do
+      {_state, nil} -> nil
+      {:unknown, _origin} -> :unknown
+      {state, _origin} -> border_text(state)
+    end
+  end
+
+  defp border_cascade(styles, bp, side) do
     chain = Enum.reverse([bp | Breakpoints.ancestors(bp)])
     index = Enum.find_index(@edges, &(&1 == side))
 
-    {state, origin} =
-      Enum.reduce(chain, {%{}, nil}, fn at, {state, origin} ->
-        decls = Map.get(styles, at, %{})
+    Enum.reduce(chain, {%{}, nil}, fn at, {state, origin} ->
+      decls = Map.get(styles, at, %{})
 
-        case border_steps(decls, side, index) do
-          [] ->
-            {state, origin}
+      case border_steps(decls, side, index) do
+        [] ->
+          {state, origin}
 
-          steps ->
-            {Enum.reduce(steps, state, & &1.(&2)), if(at == bp, do: :own, else: {:inherited, at})}
-        end
-      end)
-
-    # A variable or CSS-wide keyword: the browser knows, the menu does not
-    # pretend to.
-    if origin && state != :unknown, do: {border_text(state), origin}
+        steps ->
+          {Enum.reduce(steps, state, & &1.(&2)), if(at == bp, do: :own, else: {:inherited, at})}
+      end
+    end)
   end
 
   # The declarations at one breakpoint that touch this side, in the order
@@ -883,7 +896,7 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
         hint: inherited_value_hint(source, styles, bp, prop)
       ),
       item(gettext("Use on all screens"), "promote", %{"prop" => prop},
-        disabled: value == nil or promote_noop?(state.tree, state.selected, bp, prop),
+        disabled: promote_noop?(state.tree, state.selected, bp, prop),
         hint: value
       ),
       sep(),
@@ -913,9 +926,14 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     end
   end
 
+  # What the reset leaves: the same breakpoint's other declarations stay.
   defp inherited_value_hint({:own, _}, styles, bp, prop) do
-    case Style.source(Map.delete(styles, bp), bp, prop) do
+    cleared = Map.update(styles, bp, %{}, &Map.drop(&1, [prop | StyleSchema.covers(prop)]))
+    kept = Enum.find(StyleSchema.covering(prop), &Map.has_key?(Map.get(cleared, bp, %{}), &1))
+
+    case Style.source(cleared, bp, prop) do
       {:inherited, from, v} -> "#{v} · #{Breakpoints.get(from).label}"
+      _ when kept != nil -> gettext("from %{prop}", prop: kept)
       _ -> gettext("unset")
     end
   end
@@ -1059,19 +1077,12 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   # becomes on Desktop exactly what this screen size shows, and the narrower
   # sizes stop overriding it. Where a narrower size keeps a shorthand that
   # would reset a promoted longhand, the longhand is written there too.
+  # The border properties overlap in part, so copying declarations could
+  # reorder them: each side is written as the browser shows it here.
   defp do_run(tree, id, bp, "promote", %{"prop" => prop}) when is_binary(prop) do
-    with %{} = node <- Tree.find(tree, id),
-         true <- StyleSchema.allowed_property?(prop) do
-      styles = node["styles"] || %{}
-      group = [prop | StyleSchema.covers(prop)]
-      shown = Map.take(Style.effective(styles, bp), group)
-
-      if shown == %{},
-        do: {:error, gettext("Nothing to use.")},
-        else: apply_writes(tree, id, promote_writes(styles, group, shown))
-    else
-      _ -> {:error, gettext("Nothing to use.")}
-    end
+    if prop in StyleSchema.border_family(),
+      do: promote_border(tree, id, bp),
+      else: promote_group(tree, id, bp, prop)
   end
 
   defp do_run(tree, id, _bp, "hide", %{"bp" => at, "hidden" => hidden?})
@@ -1085,6 +1096,44 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
        do: :editor
 
   defp do_run(_tree, _id, _bp, _action, _args), do: {:error, gettext("Unknown action.")}
+
+  defp promote_border(tree, id, bp) do
+    styles = (Tree.find(tree, id) || %{})["styles"] || %{}
+    shown = Enum.map(@edges, &border_shown(styles, bp, &1))
+
+    if :unknown in shown or Enum.all?(shown, &is_nil/1),
+      do: {:error, gettext("Nothing to use.")},
+      else: apply_writes(tree, id, border_writes(Enum.map(shown, &(&1 || "none"))))
+  end
+
+  # Desktop gets the four sides (one `border` when they match); every
+  # other border declaration goes.
+  defp border_writes(texts) do
+    [base | _] = keys = Breakpoints.keys()
+
+    sets =
+      case Enum.uniq(texts) do
+        [one] -> [{base, "border", one}]
+        _ -> Enum.zip_with(@edges, texts, &{base, "border-" <> &1, &2})
+      end
+
+    for(at <- keys, k <- StyleSchema.border_family(), do: {at, k, nil}) ++ sets
+  end
+
+  defp promote_group(tree, id, bp, prop) do
+    with %{} = node <- Tree.find(tree, id),
+         true <- StyleSchema.allowed_property?(prop) do
+      styles = node["styles"] || %{}
+      group = [prop | StyleSchema.covers(prop)]
+      shown = Map.take(Style.effective(styles, bp), group)
+
+      if shown == %{},
+        do: {:error, gettext("Nothing to use.")},
+        else: apply_writes(tree, id, promote_writes(styles, group, shown))
+    else
+      _ -> {:error, gettext("Nothing to use.")}
+    end
+  end
 
   # A shorthand at `at`, outside the group, that resets a member of it.
   defp kept_shorthand?(styles, at, group) do

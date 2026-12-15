@@ -567,7 +567,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   def handle_event("style_reset", %{"prop" => prop}, socket) do
     props =
       case Enum.find(all_controls(), &(&1.prop == prop)) do
-        %{sides: sides} -> [prop | sides]
+        %{} -> [prop | StyleSchema.covers(prop)]
         _ -> [prop]
       end
 

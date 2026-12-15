@@ -338,6 +338,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       window.removeEventListener("resize", this.onWindowChange);
       window.removeEventListener("blur", this.onWindowBlur);
       document.removeEventListener("scroll", this.onScroll, true);
+      if (this.dropReleaseGuard) this.dropReleaseGuard();
       window.removeEventListener("keydown", this.onKey);
       window.removeEventListener("pointermove", this.onPointerMove);
       window.removeEventListener("pointerup", this.onPointerUp);
@@ -573,8 +574,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     revealLayer(id) {
       const row = id && document.getElementById("vb-layer-" + id);
       if (row && row.firstElementChild) {
-        this.quietScroll = performance.now() + 400;
+        const panel = document.getElementById("vb-layers");
+        const before = panel && panel.scrollTop;
         row.firstElementChild.scrollIntoView({ block: "nearest" });
+        // Only a scroll this caused is ignored by the menu.
+        if (panel && panel.scrollTop !== before) this.quietScroll = performance.now() + 400;
       }
     },
 
@@ -849,16 +853,17 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       }
       const point = this.pagePoint(e, fromFrame);
       const invoker = fromFrame ? null : e.target;
+      const pointerId = e.pointerId;
       this.longPress = {
         start: point,
-        pointerId: e.pointerId,
+        pointerId,
         timer: setTimeout(() => {
           this.longPress = null;
           if (this.drag) return;
           this.menuOpenedBy = Date.now();
           // The touch's release must not also click what is under it.
           this.suppressClick = true;
-          this.releaseGuard();
+          this.releaseGuard(pointerId);
           this.cancelPointer();
           this.openMenu(target, point, invoker, true);
         }, 500)
@@ -868,22 +873,28 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // After a long-press the finger is still down: its release (in either
     // document) must not click what is under it; the click that follows
     // it is swallowed, then taps work again.
-    releaseGuard() {
+    // If that release never arrives, the guard stays: frameClick spends it
+    // on the next click, so at most one tap is lost.
+    releaseGuard(pointerId) {
+      if (this.dropReleaseGuard) this.dropReleaseGuard();
       const docs = [window, this.win].filter(Boolean);
-      let fallback = null;
-      const done = () => {
+      const off = () => {
         docs.forEach((d) => {
           d.removeEventListener("pointerup", done, true);
           d.removeEventListener("pointercancel", done, true);
         });
-        clearTimeout(fallback);
+        this.dropReleaseGuard = null;
+      };
+      const done = (e) => {
+        if (e.pointerId !== pointerId) return;
+        off();
         setTimeout(() => (this.suppressClick = false), 350);
       };
       docs.forEach((d) => {
         d.addEventListener("pointerup", done, true);
         d.addEventListener("pointercancel", done, true);
       });
-      fallback = setTimeout(done, 10000);
+      this.dropReleaseGuard = off;
     },
 
     // Screen pixels, whichever document the move comes from.
@@ -1475,7 +1486,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       // A new press: an escaped drag released outside the window is over,
       // and so is a drag whose release never arrived (a second finger
       // is not primary and leaves the drag alone).
-      this.escapedDrag = null;
+      if (e.isPrimary !== false) this.escapedDrag = null;
       this.abandonStale(e);
       if (e.button !== 0) return;
       const handle = e.target.closest("[data-vb-drag]");
@@ -1499,7 +1510,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       // A new press: an escaped drag released outside the window is over,
       // and so is a drag whose release never arrived (a second finger
       // is not primary and leaves the drag alone).
-      this.escapedDrag = null;
+      if (e.isPrimary !== false) this.escapedDrag = null;
       this.abandonStale(e);
       if (e.button !== 0) return;
       const handle = e.target.closest && e.target.closest('.vb-ov-bar button[data-act="move"]');
@@ -1543,11 +1554,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.drawDrop(this.drag.target);
     },
 
+    // A primary press means every earlier press has ended (a mouse reuses
+    // its pointer id, so the id cannot tell).
     abandonStale(e) {
-      const owner = this.drag || this.pending;
-      if (owner && e.isPrimary !== false && owner.pointerId != null && owner.pointerId !== e.pointerId) {
-        this.cancelPointer();
-      }
+      if (e.isPrimary !== false && (this.drag || this.pending)) this.cancelPointer();
     },
 
     beginDrag() {

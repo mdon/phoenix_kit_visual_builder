@@ -297,7 +297,7 @@ defmodule PhoenixKitVisualBuilder.Style do
     |> Enum.reverse()
     |> Enum.reduce(%{}, fn bp, acc ->
       decls = Map.get(styles, bp, %{})
-      reset = decls |> Map.keys() |> Enum.flat_map(&StyleSchema.covers/1)
+      reset = decls |> Map.keys() |> Enum.flat_map(&StyleSchema.masks/1)
       acc |> Map.drop(reset) |> Map.merge(decls)
     end)
   end

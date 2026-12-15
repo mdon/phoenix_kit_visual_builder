@@ -338,11 +338,34 @@ defmodule PhoenixKitVisualBuilder.StyleSchema do
   @spec sides(String.t()) :: [String.t()]
   def sides(prop), do: Map.get(@sides, prop, [])
 
-  # Shorthands and every allowed longhand they reset.
-  @covers @sides
-          |> Map.update("border", [], &(~w(border-width border-style border-color) ++ &1))
+  @border_sides ~w(border-top border-right border-bottom border-left)
+  @border_parts ~w(border-width border-style border-color)
 
-  @covering Enum.reduce(@covers, %{}, fn {short, longs}, acc ->
+  # Shorthands and every allowed property they reset entirely.
+  @covers @sides
+          |> Map.update("border", [], &(@border_parts ++ &1))
+          |> Map.merge(%{
+            "gap" => ~w(row-gap column-gap),
+            "flex" => ~w(flex-grow flex-shrink flex-basis),
+            "flex-flow" => ~w(flex-direction flex-wrap),
+            "inset" => ~w(top right bottom left),
+            "background" => ~w(background-color background-image),
+            "font" => ~w(font-family font-size font-style font-weight line-height),
+            "grid-template" => ~w(grid-template-columns grid-template-rows grid-template-areas),
+            "grid" =>
+              ~w(grid-template grid-template-columns grid-template-rows grid-template-areas
+                 grid-auto-columns grid-auto-rows grid-auto-flow),
+            "grid-area" => ~w(grid-row grid-column),
+            "place-items" => ~w(align-items justify-items),
+            "place-content" => ~w(align-content justify-content),
+            "place-self" => ~w(align-self justify-self)
+          })
+
+  # Also partly reset: `border-width` changes every side's width, so a wider
+  # `border-top` no longer shows as one value.
+  @masks Enum.reduce(@border_parts, @covers, &Map.put(&2, &1, @border_sides))
+
+  @covering Enum.reduce(@masks, %{}, fn {short, longs}, acc ->
               Enum.reduce(longs, acc, &Map.update(&2, &1, [short], fn l -> [short | l] end))
             end)
 
@@ -354,7 +377,21 @@ defmodule PhoenixKitVisualBuilder.StyleSchema do
   @spec covers(String.t()) :: [String.t()]
   def covers(prop), do: Map.get(@covers, prop, [])
 
-  @doc "The shorthands whose declaration resets `prop` (`padding-top` → `[\"padding\"]`)."
+  @doc """
+  What a declaration of `prop` at a narrower breakpoint hides of a wider
+  one: `covers/1`, plus the sides a `border-width/style/color` changes.
+  """
+  @spec masks(String.t()) :: [String.t()]
+  def masks(prop), do: Map.get(@masks, prop, [])
+
+  @doc "The border properties, which overlap in part (`border-width` vs `border-top`)."
+  @spec border_family() :: [String.t()]
+  def border_family, do: ["border" | @border_parts ++ @border_sides]
+
+  @doc """
+  The properties whose declaration hides `prop` from a wider breakpoint
+  (`padding-top` → `[\"padding\"]`).
+  """
   @spec covering(String.t()) :: [String.t()]
   def covering(prop), do: Map.get(@covering, prop, [])
 
