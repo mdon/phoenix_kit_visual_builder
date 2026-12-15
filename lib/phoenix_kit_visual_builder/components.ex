@@ -83,6 +83,22 @@ defmodule PhoenixKitVisualBuilder.Components do
     end
   end
 
+  @doc """
+  A component's extra menu items for `node`; `[]` when it has none or they
+  are not a list of maps (a contributed component must not break the menu).
+  """
+  @spec menu_items(module(), map(), String.t()) :: [map()]
+  def menu_items(mod, node, breakpoint) do
+    if function_exported?(mod, :menu_items, 2) do
+      case mod.menu_items(node, breakpoint) do
+        items when is_list(items) -> Enum.filter(items, &is_map/1)
+        _ -> []
+      end
+    else
+      []
+    end
+  end
+
   @doc "Whether nodes of `type` take children at all."
   @spec container?(String.t()) :: boolean()
   def container?(type) do

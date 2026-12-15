@@ -241,10 +241,23 @@ defmodule PhoenixKitVisualBuilder.StyleSchema do
       key: "border",
       label: "Border",
       controls: [
+        %{
+          prop: "border",
+          kind: :box,
+          sides: ~w(border-top border-right border-bottom border-left),
+          presets: ["none", "1px solid", "2px solid", "1px dashed", "1px solid currentColor"]
+        },
         %{prop: "border-width", kind: :text, presets: ~w(0 1px 2px 4px)},
         %{prop: "border-style", kind: :select, options: ~w(none solid dashed dotted double)},
         %{prop: "border-color", kind: :color},
-        %{prop: "border-radius", kind: :text, presets: ~w(0 4px 8px 12px 16px 24px 9999px 50%)},
+        %{
+          prop: "border-radius",
+          kind: :box,
+          corners: true,
+          sides:
+            ~w(border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius),
+          presets: ~w(0 4px 8px 12px 16px 24px 9999px 50%)
+        },
         %{
           prop: "box-shadow",
           kind: :text,
@@ -276,7 +289,7 @@ defmodule PhoenixKitVisualBuilder.StyleSchema do
   # carry: shorthands a hand-written or imported document uses.
   @extra_properties ~w(
     flex flex-flow place-items place-content place-self grid-template grid
-    inset border border-top border-right border-bottom border-left background
+    inset background
     font text-shadow transition outline outline-offset object-fit object-position
     visibility list-style text-overflow vertical-align
   )

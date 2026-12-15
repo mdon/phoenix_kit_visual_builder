@@ -155,6 +155,62 @@ defmodule PhoenixKitVisualBuilder.TreeTest do
     assert Tree.find(doc, p)["props"]["text"] == "a\n\nb"
   end
 
+  describe "wrap, unwrap, convert, move_step" do
+    setup %{doc: doc, root: root} do
+      {:ok, doc, a} = Tree.insert(doc, "paragraph", root, :inside)
+      {:ok, doc, b} = Tree.insert(doc, "heading", root, :inside)
+      {:ok, doc, c} = Tree.insert(doc, "paragraph", root, :inside)
+      {:ok, doc: doc, a: a, b: b, c: c}
+    end
+
+    defp child_ids(doc, id), do: Enum.map(Tree.find(doc, id)["children"], & &1["id"])
+
+    test "wrap puts a div where the node was, and unwrap undoes it", ctx do
+      {:ok, doc, w} = Tree.wrap(ctx.doc, ctx.b)
+      assert child_ids(doc, ctx.root) == [ctx.a, w, ctx.c]
+      assert child_ids(doc, w) == [ctx.b]
+      assert Tree.find(doc, w)["type"] == "div"
+
+      {:ok, doc, first} = Tree.unwrap(doc, w)
+      assert first == ctx.b
+      assert child_ids(doc, ctx.root) == [ctx.a, ctx.b, ctx.c]
+
+      assert {:error, _} = Tree.wrap(doc, ctx.root)
+      assert {:error, _} = Tree.unwrap(doc, ctx.root)
+    end
+
+    test "unwrap of an empty div just removes it", ctx do
+      {:ok, doc, d} = Tree.insert(ctx.doc, "div", ctx.a, :after)
+      assert {:ok, doc, nil} = Tree.unwrap(doc, d)
+      assert Tree.find(doc, d) == nil
+    end
+
+    test "convert keeps id, styles and text", ctx do
+      {:ok, doc} = Tree.put_props(ctx.doc, ctx.a, %{"text" => "Hello"})
+      {:ok, doc} = Tree.put_style(doc, ctx.a, "base", "color", "red")
+      {:ok, doc} = Tree.convert(doc, ctx.a, "heading")
+      node = Tree.find(doc, ctx.a)
+      assert node["type"] == "heading"
+      assert node["props"] == %{"level" => "h2", "text" => "Hello"}
+      assert node["styles"]["base"]["color"] == "red"
+
+      {:ok, doc, d} = Tree.wrap(doc, ctx.b)
+      assert {:error, _} = Tree.convert(doc, d, "paragraph")
+      assert {:error, _} = Tree.convert(doc, ctx.root, "div")
+      assert {:error, "unknown component"} = Tree.convert(doc, ctx.c, "nope")
+    end
+
+    test "move_step moves among siblings and stops at the ends", ctx do
+      {:ok, doc} = Tree.move_step(ctx.doc, ctx.b, :up)
+      assert child_ids(doc, ctx.root) == [ctx.b, ctx.a, ctx.c]
+      {:ok, doc} = Tree.move_step(doc, ctx.b, :up)
+      assert child_ids(doc, ctx.root) == [ctx.b, ctx.a, ctx.c]
+      {:ok, doc} = Tree.move_step(doc, ctx.a, :down)
+      assert child_ids(doc, ctx.root) == [ctx.b, ctx.c, ctx.a]
+      assert {:error, _} = Tree.move_step(doc, ctx.root, :up)
+    end
+  end
+
   describe "normalize/1" do
     test "repairs ids, drops bad styles, keeps unknown components" do
       dirty = %{

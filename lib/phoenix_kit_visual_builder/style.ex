@@ -39,13 +39,16 @@ defmodule PhoenixKitVisualBuilder.Style do
   )
 
   # Shorthands are written before longhands so `margin: 0` followed by
-  # `margin-top: 8px` keeps the longhand, whatever order a map yields.
+  # `margin-top: 8px` keeps the longhand, whatever order a map yields. The
+  # border family nests: `border`, then `border-width`/`-style`/`-color`
+  # (all four sides), then one side's `border-top`, then the longhands.
   @shorthands ~w(
-    background border border-top border-right border-bottom border-left border-width
-    border-style border-color border-radius flex flex-flow font gap grid grid-template
+    background border border-radius flex flex-flow font gap grid grid-template
     grid-area grid-column grid-row inset list-style margin outline overflow padding
     place-items place-content place-self text-decoration transition
   )
+  @mid_shorthands ~w(border-width border-style border-color)
+  @side_shorthands ~w(border-top border-right border-bottom border-left)
 
   @type styles :: %{optional(String.t()) => %{optional(String.t()) => String.t()}}
 
@@ -282,9 +285,14 @@ defmodule PhoenixKitVisualBuilder.Style do
   @spec declarations(%{optional(String.t()) => String.t()}) :: String.t()
   def declarations(decls) do
     decls
-    |> Enum.sort_by(fn {prop, _} -> {prop not in @shorthands, prop} end)
+    |> Enum.sort_by(fn {prop, _} -> {rank(prop), prop} end)
     |> Enum.map_join(";", fn {prop, value} -> prop <> ":" <> value end)
   end
+
+  defp rank(prop) when prop in @shorthands, do: 0
+  defp rank(prop) when prop in @mid_shorthands, do: 1
+  defp rank(prop) when prop in @side_shorthands, do: 2
+  defp rank(_prop), do: 3
 
   @doc """
   The stylesheet for a list of `{selector, styles}` pairs: every base rule,

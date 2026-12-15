@@ -15,6 +15,10 @@ emails and fragments, and one renderer shared by the editor's canvas and the pub
   - Drag a selected element by its handle on the canvas.
   - Double-click text to edit it in place.
   - Undo/redo, duplicate, copy/paste (also between pages), copy/paste styles, full-screen mode.
+- **Right-click menus:** right-click anything for its options.
+  - On the canvas the menu depends on where you click an element: its body gives the element's actions (insert, duplicate, cut/copy/paste, styles, layout presets, tag or level, turn into, wrap/unwrap, move, hide on this screen size, select a parent, delete); an edge adds that side's padding, margin and border; a corner adds that corner's radius. While the menu is open the edge or corner is marked, and padding, margin, border and radius items tint that part of the box.
+  - Layers rows, breadcrumb items, palette tiles and inspector property names have menus too.
+  - Long-press on touch screens (a bottom sheet), the menu key or Shift+F10, or the "⋯" button on the selection bar. Shift+right-click and text being edited keep the browser's own menu.
 - **Layout:** every Grid and Flexbox property, for the container and for its items:
   - containers: `grid-template-*`, `grid-auto-*`, gaps, alignment
   - items: `grid-column`/`grid-row`/`grid-area`, `flex-grow`/`flex-shrink`/`flex-basis`, `order`, `align-self`/`justify-self`
@@ -98,6 +102,7 @@ A component declares:
 - which children it takes (`:none`, `:any`, `{:only, types}`), which parents it accepts, and which document kinds;
 - its Content-tab fields and its inline-editable text prop;
 - `cast_props/1`, which must accept any map;
+- optionally `menu_items/2`, extra right-click menu items (each `:select` field gets a submenu without it);
 - `render/3`.
 
 A type id can be registered only once. A document that uses a component which is no longer

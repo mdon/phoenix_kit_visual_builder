@@ -104,6 +104,16 @@ defmodule PhoenixKitVisualBuilder.Component do
   @doc "Whether the palette offers it (the document root does not)."
   @callback insertable?() :: boolean()
 
+  @doc """
+  Extra right-click menu items for `node` while `breakpoint` is being
+  edited, shown before the items every element has. Items are maps as
+  described in `PhoenixKitVisualBuilder.ContextMenu`; their actions are the
+  menu's own (`"style"`, `"prop"`, `"insert"`, …), so a component cannot
+  add an operation the editor does not already check. Every `:select`
+  prop field already gets a submenu without this.
+  """
+  @callback menu_items(node :: map(), breakpoint :: String.t()) :: [map()]
+
   @doc "Renders the node."
   @callback render(node :: map(), children :: iodata(), ctx :: map()) :: iodata()
 
@@ -129,6 +139,8 @@ defmodule PhoenixKitVisualBuilder.Component do
       def text_prop, do: nil
       @impl true
       def insertable?, do: true
+      @impl true
+      def menu_items(_node, _breakpoint), do: []
 
       @impl true
       def cast_props(props) when is_map(props) do
@@ -146,6 +158,7 @@ defmodule PhoenixKitVisualBuilder.Component do
                      prop_fields: 0,
                      text_prop: 0,
                      insertable?: 0,
+                     menu_items: 2,
                      cast_props: 1
     end
   end

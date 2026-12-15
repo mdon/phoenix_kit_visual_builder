@@ -25,6 +25,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   alias PhoenixKit.Users.Auth.Scope
   alias PhoenixKitVisualBuilder.Breakpoints
   alias PhoenixKitVisualBuilder.Components
+  alias PhoenixKitVisualBuilder.ContextMenu
   alias PhoenixKitVisualBuilder.Documents
   alias PhoenixKitVisualBuilder.Paths
   alias PhoenixKitVisualBuilder.Renderer
@@ -103,6 +104,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       save_ref: nil,
       style_error: nil,
       style_clipboard: nil,
+      value_clipboard: nil,
       meta_form: to_form(Documents.change_meta(doc), as: :meta),
       new_var: %{"name" => "", "value" => ""},
       var_error: nil,
@@ -381,6 +383,65 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   def handle_event("paste", _params, socket), do: {:noreply, socket}
 
+  # ── events: right-click menus ───────────────────────────────────────
+
+  # The menu for what was right-clicked. An element is selected first, so the
+  # inspector follows; the reply carries the menu for the hook to draw.
+  def handle_event("menu_open", %{"target" => target} = params, socket) when is_map(target) do
+    socket =
+      case target do
+        %{"surface" => "node", "id" => id} when is_binary(id) ->
+          if id != socket.assigns.selected and Tree.find(socket.assigns.tree, id),
+            do: socket |> assign(selected: id, style_error: nil) |> push_select(),
+            else: socket
+
+        _ ->
+          socket
+      end
+
+    state = %{
+      tree: socket.assigns.tree,
+      selected: socket.assigns.selected,
+      breakpoint: socket.assigns.breakpoint,
+      has_clipboard: params["has_clipboard"] == true,
+      style_clipboard: socket.assigns.style_clipboard,
+      value_clipboard: socket.assigns.value_clipboard,
+      can_undo: socket.assigns.past != [],
+      can_redo: socket.assigns.future != []
+    }
+
+    menu = ContextMenu.build(state, target)
+    {:reply, %{menu: menu, id: socket.assigns.selected, bp: socket.assigns.breakpoint}, socket}
+  end
+
+  def handle_event("menu_open", _params, socket), do: {:reply, %{menu: nil}, socket}
+
+  # A menu choice. It names its element and the screen size it was opened
+  # for, so neither a changed selection nor a switched breakpoint can send
+  # it somewhere else.
+  def handle_event("menu_run", %{"id" => id, "bp" => bp, "action" => action} = params, socket)
+      when is_binary(id) and is_binary(action) do
+    args = if is_map(params["args"]), do: params["args"], else: %{}
+    tree = socket.assigns.tree
+
+    cond do
+      bp != socket.assigns.breakpoint ->
+        {:noreply,
+         put_flash(socket, :error, gettext("The screen size changed. Open the menu again."))}
+
+      Tree.find(tree, id) == nil ->
+        {:noreply, put_flash(socket, :error, gettext("That element is gone."))}
+
+      true ->
+        case ContextMenu.run(tree, id, bp, action, args) do
+          :editor -> menu_editor_action(socket, id, action, args, params)
+          result -> {:noreply, apply_change(socket, result)}
+        end
+    end
+  end
+
+  def handle_event("menu_run", _params, socket), do: {:noreply, socket}
+
   # ── events: chrome ──────────────────────────────────────────────────
 
   def handle_event("breakpoint", %{"bp" => bp}, socket) do
@@ -602,6 +663,151 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       {:error, reason} -> {:noreply, assign(socket, style_error: {prop, reason})}
     end
   end
+
+  # Menu actions that need more than the tree.
+  defp menu_editor_action(socket, id, "copy", _args, _params) do
+    case Tree.find(socket.assigns.tree, id) do
+      %{"type" => "root"} ->
+        {:noreply, socket}
+
+      node ->
+        {:noreply,
+         socket
+         |> push_event("vb:clipboard", %{node: node})
+         |> put_flash(:info, gettext("Copied."))}
+    end
+  end
+
+  defp menu_editor_action(socket, id, "cut", _args, _params) do
+    tree = socket.assigns.tree
+
+    case Tree.find(tree, id) do
+      %{"type" => "root"} ->
+        {:noreply, socket}
+
+      node ->
+        parent = Tree.parent(tree, id)
+
+        result =
+          with {:ok, tree} <- Tree.delete(tree, id), do: {:ok, tree, parent["id"]}
+
+        {:noreply,
+         socket
+         |> push_event("vb:clipboard", %{node: node})
+         |> apply_change(result)}
+    end
+  end
+
+  defp menu_editor_action(socket, id, "paste", args, params) do
+    with node when is_map(node) <- params["node"],
+         {:ok, position} <- ContextMenu.position(args["position"]) do
+      {:noreply, apply_change(socket, Tree.insert_node(socket.assigns.tree, node, id, position))}
+    else
+      _ -> {:noreply, put_flash(socket, :error, gettext("Nothing to paste."))}
+    end
+  end
+
+  defp menu_editor_action(socket, id, "palette_insert", args, _params) do
+    with type when is_binary(type) <- args["type"],
+         {:ok, position} <- ContextMenu.position(args["position"]) do
+      {:noreply,
+       socket
+       |> apply_change(Tree.insert(socket.assigns.tree, type, id, position))
+       |> assign(panel: "canvas")}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  defp menu_editor_action(socket, id, "edit_text", _args, _params) do
+    {:noreply,
+     socket
+     |> assign(selected: id, panel: "canvas")
+     |> push_select()
+     |> push_event("vb:edit_text", %{id: id})}
+  end
+
+  defp menu_editor_action(socket, id, "copy_styles", _args, _params) do
+    node = Tree.find(socket.assigns.tree, id)
+    decls = get_in(node, ["styles", socket.assigns.breakpoint]) || %{}
+
+    {:noreply,
+     socket
+     |> assign(style_clipboard: %{bp: socket.assigns.breakpoint, decls: decls})
+     |> put_flash(:info, gettext("Styles copied."))}
+  end
+
+  defp menu_editor_action(socket, id, "paste_styles", _args, _params) do
+    case socket.assigns.style_clipboard do
+      %{decls: decls} ->
+        %{tree: tree, breakpoint: bp} = socket.assigns
+        {:noreply, apply_change(socket, Tree.replace_styles(tree, id, bp, decls))}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  defp menu_editor_action(socket, id, "clear_styles", _args, _params) do
+    %{tree: tree, breakpoint: bp} = socket.assigns
+    {:noreply, apply_change(socket, Tree.replace_styles(tree, id, bp, %{}))}
+  end
+
+  defp menu_editor_action(socket, id, "copy_value", %{"prop" => prop}, _params) do
+    node = Tree.find(socket.assigns.tree, id)
+
+    case Style.effective(node["styles"] || %{}, socket.assigns.breakpoint)[prop] do
+      nil ->
+        {:noreply, socket}
+
+      value ->
+        {:noreply,
+         socket
+         |> assign(value_clipboard: %{prop: prop, value: value})
+         |> put_flash(:info, gettext("Copied %{value}.", value: value))}
+    end
+  end
+
+  defp menu_editor_action(socket, id, "paste_value", %{"prop" => prop}, _params) do
+    case socket.assigns.value_clipboard do
+      %{value: value} ->
+        %{tree: tree, breakpoint: bp} = socket.assigns
+        {:noreply, apply_change(socket, Tree.put_style(tree, id, bp, prop, value))}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  defp menu_editor_action(socket, id, "inspect", args, _params) do
+    group = args["group"]
+
+    groups =
+      if is_binary(group) and Enum.any?(StyleSchema.groups(), &(&1.key == group)),
+        do: MapSet.put(socket.assigns.open_groups, group),
+        else: socket.assigns.open_groups
+
+    socket =
+      socket
+      |> assign(selected: id, tab: "style", panel: "edit", open_groups: groups)
+      |> push_select()
+
+    socket =
+      if is_binary(args["prop"]) and StyleSchema.allowed_property?(args["prop"]),
+        do: push_event(socket, "vb:focus_field", %{name: "style[#{args["prop"]}]"}),
+        else: socket
+
+    {:noreply, socket}
+  end
+
+  defp menu_editor_action(socket, _id, "page_settings", _args, _params) do
+    {:noreply, assign(socket, tab: "page", panel: "edit")}
+  end
+
+  defp menu_editor_action(socket, _id, action, _args, _params) when action in ["undo", "redo"],
+    do: handle_event(action, %{}, socket)
+
+  defp menu_editor_action(socket, _id, _action, _args, _params), do: {:noreply, socket}
 
   defp keep_selection(tree, id), do: if(Tree.find(tree, id), do: id, else: tree["root"]["id"])
 
@@ -1046,7 +1252,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       <nav class="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto whitespace-nowrap" aria-label={gettext("Selected element")}>
         <%= for {id, index} <- Enum.with_index(@path) do %>
           <span :if={index > 0} class="opacity-40">/</span>
-          <button type="button" class="link link-hover" phx-click="select" phx-value-id={id}>
+          <button type="button" class="link link-hover" phx-click="select" phx-value-id={id} data-vb-node-id={id}>
             {crumb_label(@tree, id)}
           </button>
         <% end %>
@@ -1249,13 +1455,19 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         type="text"
         name={"style[#{@control.prop}]"}
         value={own_value(@all)}
-        placeholder={placeholder(@all, gettext("all sides"))}
+        placeholder={placeholder(@all, if(@control[:corners], do: gettext("all corners"), else: gettext("all sides")))}
         list={@list_id}
         class="input input-xs w-full"
         phx-debounce="400"
         aria-label={@control.prop}
       />
-      <div class="grid grid-cols-3 gap-1 items-center">
+      <div :if={@control[:corners]} class="grid grid-cols-2 gap-1 items-center">
+        <.side side={@sides.top} list_id={@list_id} />
+        <.side side={@sides.right} list_id={@list_id} />
+        <.side side={@sides.left} list_id={@list_id} />
+        <.side side={@sides.bottom} list_id={@list_id} />
+      </div>
+      <div :if={!@control[:corners]} class="grid grid-cols-3 gap-1 items-center">
         <span></span>
         <.side side={@sides.top} list_id={@list_id} />
         <span></span>
@@ -1413,7 +1625,13 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   defp control_label(assigns) do
     ~H"""
     <div class="flex items-center gap-1 text-xs">
-      <span class={["font-mono", @own? && "text-primary font-semibold"]}>{@prop}</span>
+      <span
+        class={["font-mono", @own? && "text-primary font-semibold"]}
+        data-vb-prop={@prop}
+        title={gettext("Right-click for options")}
+      >
+        {@prop}
+      </span>
       <button
         :if={@own?}
         type="button"

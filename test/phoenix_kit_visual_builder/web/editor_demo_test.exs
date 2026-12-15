@@ -3,6 +3,7 @@ defmodule PhoenixKitVisualBuilder.Web.EditorDemoTest do
 
   alias PhoenixKitVisualBuilder.Documents
   alias PhoenixKitVisualBuilder.Schemas.Document
+  alias PhoenixKitVisualBuilder.Tree
 
   defp tree(view), do: :sys.get_state(view.pid).socket.assigns.tree
 
@@ -41,6 +42,58 @@ defmodule PhoenixKitVisualBuilder.Web.EditorDemoTest do
 
     render_click(view, "panel", %{"panel" => "nonsense"})
     assert :sys.get_state(view.pid).socket.assigns.panel == "canvas"
+  end
+
+  test "right-click menus: open selects and replies; a choice names its element and screen size",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/demo")
+    root = tree(view)["root"]
+    [section | _] = root["children"]
+
+    render_hook(view, "menu_open", %{
+      "target" => %{"surface" => "node", "id" => section["id"], "zone" => "top"}
+    })
+
+    assert_reply(view, %{menu: %{"title" => "Div · section"}, id: id, bp: "base"})
+    assert id == section["id"]
+    assert :sys.get_state(view.pid).socket.assigns.selected == section["id"]
+
+    render_hook(view, "menu_run", %{
+      "id" => section["id"],
+      "bp" => "base",
+      "action" => "style",
+      "args" => %{"set" => %{"padding-top" => "64px"}}
+    })
+
+    assert Tree.find(tree(view), section["id"])["styles"]["base"]["padding-top"] == "64px"
+
+    # Opened on Desktop, chosen after a switch to Mobile: refused.
+    render_click(view, "breakpoint", %{"bp" => "mobile"})
+
+    html =
+      render_hook(view, "menu_run", %{
+        "id" => section["id"],
+        "bp" => "base",
+        "action" => "style",
+        "args" => %{"set" => %{"padding-top" => "0"}}
+      })
+
+    assert html =~ "screen size changed"
+    assert Tree.find(tree(view), section["id"])["styles"]["base"]["padding-top"] == "64px"
+
+    # Cut copies and deletes, in one undoable step.
+    render_hook(view, "menu_run", %{"id" => section["id"], "bp" => "mobile", "action" => "cut"})
+    assert_push_event(view, "vb:clipboard", %{node: %{"id" => _}})
+    assert Tree.find(tree(view), section["id"]) == nil
+    render_click(view, "undo", %{})
+    assert Tree.find(tree(view), section["id"])
+
+    # Unknown targets and junk give no menu and no crash.
+    render_hook(view, "menu_open", %{"target" => %{"surface" => "node", "id" => "nope"}})
+    assert_reply(view, %{menu: nil})
+    render_hook(view, "menu_open", %{"junk" => 1})
+    render_hook(view, "menu_run", %{"id" => 5})
+    assert Process.alive?(view.pid)
   end
 
   test "reset brings back the example page", %{conn: conn} do

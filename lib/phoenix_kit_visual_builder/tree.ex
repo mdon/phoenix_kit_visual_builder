@@ -238,6 +238,103 @@ defmodule PhoenixKitVisualBuilder.Tree do
     end
   end
 
+  @doc """
+  Wraps the node `id` in a new node of `type` (a Div by default) placed
+  where it was. Returns the document and the wrapper's id.
+  """
+  @spec wrap(doc(), String.t(), String.t()) :: {:ok, doc(), String.t()} | {:error, String.t()}
+  def wrap(doc, id, type \\ "div") do
+    with %{} <- find(doc, id) || {:error, "no such node"},
+         true <- id != doc["root"]["id"] || {:error, "the page itself cannot be wrapped"},
+         {:ok, wrapper} <- new_node(type),
+         {:ok, doc} <- place(doc, wrapper, id, :before),
+         {:ok, doc} <- move(doc, id, wrapper["id"], :inside) do
+      {:ok, doc, wrapper["id"]}
+    end
+  end
+
+  @doc """
+  Replaces the node `id` by its children, in its place: the opposite of
+  `wrap/3`. Its own styles go with it. Returns the document and the id of
+  the first child (`nil` when it had none).
+  """
+  @spec unwrap(doc(), String.t()) :: {:ok, doc(), String.t() | nil} | {:error, String.t()}
+  def unwrap(doc, id) do
+    with %{} = node <- find(doc, id) || {:error, "no such node"},
+         %{} = parent <- parent(doc, id) || {:error, "the page itself cannot be unwrapped"},
+         :ok <- accepts_all(parent, node["children"]) do
+      children =
+        Enum.flat_map(parent["children"], fn
+          %{"id" => ^id} -> node["children"]
+          child -> [child]
+        end)
+
+      doc =
+        update_in(
+          doc,
+          ["root"],
+          &replace_node(&1, parent["id"], %{parent | "children" => children})
+        )
+
+      {:ok, doc, Enum.at(Enum.map(node["children"], & &1["id"]), 0)}
+    end
+  end
+
+  defp accepts_all(parent, children) do
+    case Enum.find(children, &(not Components.accepts?(parent["type"], &1["type"]))) do
+      nil -> :ok
+      child -> {:error, "#{label(parent["type"])} cannot contain #{label(child["type"])}"}
+    end
+  end
+
+  @doc """
+  Turns the node `id` into a `type` element, keeping its id, styles and
+  children, and carrying its text over when both components have text.
+  """
+  @spec convert(doc(), String.t(), String.t()) :: {:ok, doc()} | {:error, String.t()}
+  def convert(doc, id, type) do
+    with %{} = node <- find(doc, id) || {:error, "no such node"},
+         %{} = parent <- parent(doc, id) || {:error, "the page itself cannot change type"},
+         mod when is_atom(mod) <- Components.get(type) || {:error, "unknown component"},
+         true <- mod.insertable?() || {:error, "this component cannot be inserted"},
+         true <-
+           Components.accepts?(parent["type"], type) ||
+             {:error, "#{label(parent["type"])} cannot contain #{label(type)}"},
+         :ok <- accepts_all(%{"type" => type}, node["children"]) do
+      update_node(doc, id, fn node ->
+        {:ok, %{node | "type" => type, "props" => converted_props(node, mod)}}
+      end)
+    end
+  end
+
+  defp converted_props(node, mod) do
+    old = Components.get(node["type"])
+    text = old && old.text_prop() && node["props"][old.text_prop()]
+
+    props =
+      if mod.text_prop() && is_binary(text),
+        do: Map.put(mod.default_props(), mod.text_prop(), text),
+        else: mod.default_props()
+
+    mod.cast_props(props)
+  end
+
+  @doc "Moves the node `id` one place up (`:up`) or down (`:down`) among its siblings."
+  @spec move_step(doc(), String.t(), :up | :down) :: {:ok, doc()} | {:error, String.t()}
+  def move_step(doc, id, direction) when direction in [:up, :down] do
+    with %{} = parent <- parent(doc, id) || {:error, "the page itself cannot move"} do
+      ids = Enum.map(parent["children"], & &1["id"])
+      index = Enum.find_index(ids, &(&1 == id))
+
+      case direction do
+        :up when index > 0 -> move(doc, id, Enum.at(ids, index - 1), :before)
+        :down when index < length(ids) - 1 -> move(doc, id, Enum.at(ids, index + 1), :after)
+        # Already first or last: nothing to do.
+        _ -> {:ok, doc}
+      end
+    end
+  end
+
   @doc "Gives a subtree fresh ids throughout."
   @spec reid(node_map()) :: node_map()
   def reid(node) do
