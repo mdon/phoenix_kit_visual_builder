@@ -623,5 +623,23 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
       assert ["padding-top", "8px"] in keep["padding"]
       refute Map.has_key?(keep, "padding-top")
     end
+
+    test "R27 kept declarations follow the saved order, narrower only", %{conn: conn} do
+      {:ok, view, _} = live(conn, "/demo")
+      [first | _] = state(view).tree["root"]["children"]
+      render_hook(view, "select", %{"id" => first["id"]})
+      render_hook(view, "tab", %{"tab" => "style"})
+      render_hook(view, "style_set", %{"prop" => "border", "value" => "2px solid"})
+      render_hook(view, "style_set", %{"prop" => "border-top", "value" => "4px solid red"})
+      html = render_hook(view, "style_set", %{"prop" => "border-width", "value" => "1px"})
+
+      [_, keep] = Regex.run(~r/data-vb-keep="([^"]*)"/, html)
+      keep = keep |> String.replace("&quot;", "\"") |> Jason.decode!()
+
+      assert Enum.map(keep["border"], &hd/1) == ["border-width", "border-top"]
+      assert Enum.map(keep["border-width"], &hd/1) == ["border-top"]
+      # A wider shorthand is never appended after a narrower property.
+      refute Map.has_key?(keep, "border-top")
+    end
   end
 end

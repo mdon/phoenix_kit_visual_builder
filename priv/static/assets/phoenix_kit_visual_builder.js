@@ -491,6 +491,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       doc.addEventListener("keydown", (e) => this.handleKey(e, doc));
       doc.addEventListener("pointerdown", (e) => {
         this.menuOutside(e);
+        this.dropPickPreviews();
         this.startLongPress(e, true);
         this.pointerDownFrame(e);
       });
@@ -536,6 +537,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       }
 
       this.lastRender = { html, css, selected };
+      this.previewRemoved = null;
       this.contentSheet.replaceSync(css);
       if (this.previewUntilRender) {
         this.previewUntilRender = false;
@@ -1282,9 +1284,54 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     clearPreview() {
-      if (!this.previewRule) return;
+      const removed = this.previewRemoved;
+      this.previewRemoved = null;
+      if (removed) {
+        // Put back what a reset preview took out (unless a render has
+        // replaced the rules since).
+        for (const r of removed) if (r.rule.parentStyleSheet) r.rule.style.setProperty(r.prop, r.value, r.priority);
+      }
+      if (!this.previewRule) {
+        if (removed && this.drawSelection) this.drawSelection();
+        return;
+      }
       this.previewRule = null;
       if (this.previewSheet) this.previewSheet.replaceSync("");
+      if (this.drawSelection) this.drawSelection();
+    },
+
+    // Whether the selected element has its own `prop` at this screen size.
+    ownHere(prop) {
+      const form = document.querySelector("#vb-inspector form[data-vb-own]");
+      try {
+        return JSON.parse((form && form.dataset.vbOwn) || "[]").includes(prop);
+      } catch (_e) {
+        return false;
+      }
+    },
+
+    // Previews removing the element's own `prop` at this screen size (what
+    // "—" or clicking the pressed button does): the declaration that wins
+    // now is taken out of the canvas's rule until clearPreview. Without an
+    // own value, nothing would change.
+    previewReset(id, prop) {
+      this.clearPreview();
+      if (!id || !/^[a-z0-9]{4,24}$/.test(id) || this.editing || !this.contentSheet || !this.ownHere(prop)) return;
+      const own = new RegExp("\\.vb-n-" + id + "(?![\\w-])");
+      let winner = null;
+      const walk = (rules) => {
+        for (const rule of rules) {
+          if (rule.media && rule.cssRules) {
+            if (this.win.matchMedia(rule.conditionText || rule.media.mediaText).matches) walk(rule.cssRules);
+          } else if (rule.selectorText && own.test(rule.selectorText) && rule.style.getPropertyValue(prop) !== "") {
+            winner = rule;
+          }
+        }
+      };
+      walk(this.contentSheet.cssRules);
+      if (!winner) return;
+      this.previewRemoved = [{ rule: winner, prop, value: winner.style.getPropertyValue(prop), priority: winner.style.getPropertyPriority(prop) }];
+      winner.style.removeProperty(prop);
       if (this.drawSelection) this.drawSelection();
     },
 
@@ -1305,6 +1352,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
           if (this.picker && !(e.target.closest && e.target.closest(".vb-pick"))) this.closePicker();
           return;
         }
+        if (this.picker && this.picker.field !== field) this.closePicker();
         if (field.tagName === "SELECT") {
           e.preventDefault();
           if (this.picker && this.picker.field === field) return this.closePicker();
@@ -1336,34 +1384,66 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       };
       document.addEventListener("mousedown", this.onPickDown, true);
       this.el.addEventListener("mouseover", this.onPickHover);
+      // Any edit (typing, Backspace, paste) filters the list and drops the
+      // highlighted option, so Enter keeps what was typed.
       this.onPickInput = (e) => {
-        if (this.picker && e.target === this.picker.field && this.picker.typed) this.fillPicker(e.target.value);
+        const pk = this.picker;
+        if (!pk || e.target !== pk.field || pk.field.tagName !== "INPUT" || e.isTrusted === false) return;
+        pk.typed = true;
+        this.clearPreview();
+        this.showDemo(pk.prop, null);
+        this.fillPicker(e.target.value);
       };
       this.el.addEventListener("input", this.onPickInput);
       // The colour picker: dragging previews; the change on close saves
       // (LiveView would otherwise send every step to the server).
       this.onPickAway = (e) => {
-        if (this.picker && !(e.target && e.target.closest && e.target.closest(".vb-pick"))) this.closePicker();
-        if (this.choiceHover || this.choicePending) {
-          clearTimeout(this.choiceTimer);
-          this.choicePending = this.choiceHover = null;
-          this.clearPreview();
-          this.hideDemo();
-        }
+        if (e.target && e.target.closest && e.target.closest(".vb-pick")) return;
+        this.dropPickPreviews();
       };
       document.addEventListener("scroll", this.onPickAway, true);
       window.addEventListener("resize", this.onPickAway);
+      // The pointer leaving the window, or going into the canvas frame.
+      this.onPickOut = (e) => {
+        if (!e.relatedTarget || e.relatedTarget.tagName === "IFRAME") {
+          if (this.choiceHover || this.choicePending) this.dropPickPreviews();
+        }
+      };
+      document.addEventListener("mouseout", this.onPickOut);
       this.onColourInput = (e) => {
         const t = e.target;
         if (!t || t.type !== "color" || !/^pick\[/.test(t.name || "") || !this.el.contains(t)) return;
         e.stopPropagation();
         const m = /^pick\[([a-z-]+)\]$/.exec(t.name);
-        if (m) this.previewStyle(this.selected, { [m[1]]: t.value });
-        this.previewUntilRender = true;
+        if (m) this.previewStyle(this.selected, this.withKept(t, m[1], t.value));
+        this.colourDragged = t;
       };
       this.el.addEventListener("input", this.onColourInput, true);
+      // A change saves: the preview stays until that render. Leaving the
+      // picker without one (cancelled, or back to the old colour) drops it.
+      this.onColourEnd = (e) => {
+        const t = e.target;
+        if (!t || t !== this.colourDragged) return;
+        this.colourDragged = null;
+        if (e.type === "change") this.previewUntilRender = true;
+        else this.clearPreview();
+      };
+      this.el.addEventListener("change", this.onColourEnd, true);
+      this.el.addEventListener("focusout", this.onColourEnd, true);
       this.onPickKey = (e) => this.pickerKey(e);
       this.el.addEventListener("keydown", this.onPickKey, true);
+    },
+
+    // Closes the option list and any button preview: a press in the canvas
+    // never reaches the page's own listeners.
+    dropPickPreviews() {
+      this.closePicker();
+      if (this.choiceHover || this.choicePending) {
+        clearTimeout(this.choiceTimer);
+        this.choicePending = this.choiceHover = null;
+        this.clearPreview();
+        this.hideDemo();
+      }
     },
 
     teardownPicker() {
@@ -1373,7 +1453,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.el.removeEventListener("mouseover", this.onPickHover);
       this.el.removeEventListener("input", this.onPickInput);
       this.el.removeEventListener("input", this.onColourInput, true);
+      this.el.removeEventListener("change", this.onColourEnd, true);
+      this.el.removeEventListener("focusout", this.onColourEnd, true);
       document.removeEventListener("scroll", this.onPickAway, true);
+      document.removeEventListener("mouseout", this.onPickOut);
+      clearTimeout(this.typeTimer);
       window.removeEventListener("resize", this.onPickAway);
       clearTimeout(this.choiceTimer);
       this.el.removeEventListener("keydown", this.onPickKey, true);
@@ -1446,7 +1530,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // data-vb-keep), so they are previewed after it too.
     withKept(field, prop, value) {
       const decls = { [prop]: value };
-      const form = field && field.form;
+      const form = (field && field.form) || document.querySelector("#vb-inspector form[data-vb-keep]");
       let keep = {};
       try {
         keep = JSON.parse((form && form.dataset.vbKeep) || "{}");
@@ -1531,9 +1615,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       if (value === "") {
         // "—": no value of its own here; it shows what it inherits, or the
         // browser's default.
-        const fallback = this.fieldInherited(pk.field) || "unset";
-        this.previewStyle(this.selected, this.withKept(pk.field, pk.prop, fallback));
-        this.showDemo(pk.prop, fallback === "unset" ? null : fallback);
+        this.previewReset(this.selected, pk.prop);
+        this.showDemo(pk.prop, this.fieldInherited(pk.field));
       } else {
         this.previewStyle(this.selected, this.withKept(pk.field, pk.prop, value));
         const def = DEMOS[pk.prop];
@@ -1593,14 +1676,15 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         e.stopPropagation();
         return this.activatePick(e.key === "Home" ? 0 : count - 1, true);
       }
-      if (pk.field.tagName === "SELECT" && e.key.length === 1 && /\S/.test(e.key) && count) {
+      const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (pk.field.tagName === "SELECT" && plain && e.key.length === 1 && /\S/.test(e.key) && count) {
         // Type-ahead: the next option starting with the typed letters.
         e.preventDefault();
         e.stopPropagation();
         clearTimeout(this.typeTimer);
         this.typed = (this.typed || "") + e.key.toLowerCase();
         this.typeTimer = setTimeout(() => (this.typed = ""), 700);
-        const start = pk.active + (this.typed.length === 1 ? 1 : 0);
+        const start = Math.max(0, pk.active + (this.typed.length === 1 ? 1 : 0));
         for (let k = 0; k < count; k++) {
           const i = (start + k) % count;
           if (pk.options[i].value.toLowerCase().startsWith(this.typed)) return this.activatePick(i, true);
@@ -1618,25 +1702,28 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         e.stopPropagation();
         const step = e.key === "ArrowDown" ? 1 : -1;
         this.activatePick((pk.active + step + n) % n, true);
+      } else if (pk.field.tagName === "SELECT" && (e.key === " " || e.key === "Enter") && pk.active < 0) {
+        e.preventDefault();
+        e.stopPropagation();
       } else if ((e.key === "Enter" || (e.key === " " && pk.field.tagName === "SELECT")) && pk.active >= 0) {
         e.preventDefault();
         e.stopPropagation();
         this.choosePick(pk.active);
       } else if (e.key === "Tab") {
         this.closePicker();
-      } else if (pk.field.tagName === "INPUT" && e.key.length === 1) {
-        pk.typed = true;
       }
     },
 
     hoverChoice(btn) {
       const prop = btn.getAttribute("phx-value-prop");
-      const value = btn.textContent.trim();
+      const label = btn.textContent.trim();
+      const value = btn.getAttribute("value") == null ? label : btn.getAttribute("value");
       if (!prop || this.choiceHover === btn) return;
       this.choiceHover = btn;
       this.clearPreview();
       const baseline = this.measureNode(this.selected);
-      this.previewStyle(this.selected, this.withKept(btn, prop, value));
+      if (value === "") this.previewReset(this.selected, prop);
+      else this.previewStyle(this.selected, this.withKept(btn, prop, value));
       const group = btn.parentElement;
       const pressed = group && group.querySelector('[aria-pressed="true"]');
       const current = pressed ? pressed.textContent.trim() : null;
@@ -1654,7 +1741,9 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       if (!def) return this.hideDemo();
       const pk = this.picker;
       const from = current !== undefined ? current : pk && pk.current;
-      const shown = value == null ? from : value;
+      // "": the value is being cleared; the demo shows the default.
+      const clearing = value === "";
+      const shown = clearing ? null : value == null ? from : value;
       let demo = this.demo;
       if (!demo || demo.prop !== prop) {
         this.hideDemo();
@@ -1682,7 +1771,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       const name = document.createElement("span");
       name.textContent = prop;
       const val = document.createElement("b");
-      val.textContent = shown == null ? "–" : shown;
+      val.textContent = clearing || shown == null ? "—" : shown;
       demo.cap.append(name, val);
       demo.note.hidden = !unchanged;
       const form = document.querySelector("#vb-inspector form[data-vb-no-change]");
@@ -1750,7 +1839,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
           const size = (def.sizes && (def.sizes[i] || def.sizes[def.sizes.length - 1])) || ["26px", "20px"];
           item.style.width = size[0];
           if (size[1] !== "auto") item.style.height = size[1];
-          if (def.on === "child" && i === 1) item.classList.add("vb-focus");
+          if (def.on === "child" && i === Math.min(1, def.items - 1)) item.classList.add("vb-focus");
           box.appendChild(item);
         }
       }
@@ -1761,7 +1850,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       note.hidden = true;
       el.append(cap, stage, note);
       document.body.appendChild(el);
-      return { el, cap, box, note, prop, def, target: def.on === "child" ? box.children[1] : box };
+      const child = box.children[Math.min(1, box.children.length - 1)];
+      return { el, cap, box, note, prop, def, target: def.on === "child" && child ? child : box };
     },
 
     // Sets the value and animates every box from where it was (FLIP).
@@ -2073,7 +2163,15 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       for (const el of this.overlay.querySelectorAll(".vb-ov-area")) el.remove();
       const menu = this.menuState;
       if (menu && menu.target.surface === "node" && item && item.action === "style" && item.args && item.args.set) {
-        this.previewStyle(menu.target.id, item.args.set);
+        // The inspector's kept declarations are the selected element's at
+        // this screen size: only then do they apply.
+        let decls = item.args.set;
+        if (menu.target.id === this.selected && (!menu.target.bp || menu.target.bp === this.breakpoint)) {
+          decls = {};
+          for (const [prop, value] of Object.entries(item.args.set)) Object.assign(decls, this.withKept(null, prop, value));
+          for (const [prop, value] of Object.entries(item.args.set)) decls[prop] = value;
+        }
+        this.previewStyle(menu.target.id, decls);
       } else {
         this.clearPreview();
       }
@@ -2126,6 +2224,14 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // ── keyboard ──────────────────────────────────────────────────────
 
     handleKey(e, sourceDoc) {
+      // An open option list: Escape closes it, nothing else runs.
+      if (this.picker) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.closePicker();
+        }
+        return;
+      }
       const t = e.target;
       if (this.drag && e.key === "Escape") {
         e.preventDefault();

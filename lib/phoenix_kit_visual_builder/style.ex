@@ -332,9 +332,16 @@ defmodule PhoenixKitVisualBuilder.Style do
   @spec declarations(%{optional(String.t()) => String.t()}) :: String.t()
   def declarations(decls) do
     decls
-    |> Enum.sort_by(fn {prop, _} -> {rank(prop), prop} end)
+    |> Enum.sort_by(fn {prop, _} -> order(prop) end)
     |> Enum.map_join(";", fn {prop, value} -> prop <> ":" <> value end)
   end
+
+  @doc """
+  Where `prop` goes in a breakpoint's declarations (see `declarations/1`):
+  shorthands first, so a longhand beats its shorthand.
+  """
+  @spec order(String.t()) :: {0..3, String.t()}
+  def order(prop), do: {rank(prop), prop}
 
   defp rank(prop) when prop in @shorthands, do: 0
   defp rank(prop) when prop in @mid_shorthands, do: 1

@@ -1417,13 +1417,17 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   attr(:style_error, :any, required: true)
   attr(:style_clipboard, :any, required: true)
 
-  # For the hover previews: a shorthand saved here keeps this screen size's
-  # own longhands after it (`Style.declarations/1`), so the preview of each
-  # shorthand appends them: %{"padding" => [["padding-top", "8px"]]}.
+  # For the hover previews: a value saved here keeps this screen size's own
+  # narrower declarations after it (`Style.declarations/1` order), so the
+  # preview of each property appends the ones it covers, in that order:
+  # %{"padding" => [["padding-top", "8px"]]}.
   defp preview_keep(own) do
     own
+    |> Enum.sort_by(fn {prop, _} -> Style.order(prop) end)
     |> Enum.flat_map(fn {prop, value} ->
-      Enum.map(StyleSchema.covering(prop), &{&1, [prop, value]})
+      for wider <- StyleSchema.covering(prop), Style.order(wider) < Style.order(prop) do
+        {wider, [prop, value]}
+      end
     end)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Jason.encode!()
@@ -1445,7 +1449,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         groups: groups,
         bp_info: Breakpoints.get(bp),
         own_count: map_size(Map.get(styles, bp, %{})),
-        preview_keep: preview_keep(Map.get(styles, bp, %{}))
+        preview_keep: preview_keep(Map.get(styles, bp, %{})),
+        preview_own: Jason.encode!(Map.keys(Map.get(styles, bp, %{})))
       )
 
     ~H"""
@@ -1476,7 +1481,8 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         phx-change="style"
         phx-submit="noop"
         data-vb-keep={@preview_keep}
-        data-vb-no-change={gettext("No visible change on this element (no free space, or overridden)")}
+        data-vb-own={@preview_own}
+        data-vb-no-change={gettext("No visible change on this element")}
       >
         <section :for={group <- @groups} class="border-b border-base-300">
           <button
