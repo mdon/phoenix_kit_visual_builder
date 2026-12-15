@@ -1263,8 +1263,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // everything while text is being typed.
     previewStyle(id, decls) {
       if (this.previewRemoved) {
-        this.previewRemoved.rule.parentStyleSheet && (this.previewRemoved.rule.style.cssText = this.previewRemoved.cssText);
+        const removed = this.previewRemoved;
         this.previewRemoved = null;
+        if (removed.rule.parentStyleSheet) removed.rule.style.cssText = removed.cssText;
+        if (this.drawSelection) this.drawSelection();
       }
       if (!this.previewSheet || !id || !/^[a-z0-9]{4,24}$/.test(id) || this.editing) return this.clearPreview();
       const jumpy = (prop, value) =>
@@ -1326,20 +1328,24 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.clearPreview();
       const own = this.ownDecls();
       if (!id || !/^[a-z0-9]{4,24}$/.test(id) || this.editing || !this.contentSheet || !own.some((d) => d[0] === prop)) return;
-      const mine = new RegExp("\\.vb-n-" + id + "(?![\\w-])");
+      // The element's own rules, not the shared ones (hidden elements).
+      const mine = [".vb-doc .vb-n-" + id, ".vb-doc.vb-n-" + id];
       let winner = null;
       const walk = (rules) => {
         for (const rule of rules) {
           if (rule.media && rule.cssRules) {
             if (this.win.matchMedia(rule.conditionText || rule.media.mediaText).matches) walk(rule.cssRules);
-          } else if (rule.selectorText && mine.test(rule.selectorText) && rule.style.getPropertyValue(prop) !== "") {
+          } else if (rule.selectorText && mine.includes(rule.selectorText.trim())) {
+            // The last one that applies is this screen size's: the element
+            // has its own value here, and narrower sizes don't match.
             winner = rule;
           }
         }
       };
       walk(this.contentSheet.cssRules);
       if (!winner) return;
-      const rest = own.filter((d) => d[0] !== prop && safeCssValue(d[1]));
+      // The server validated these: the same text the page's rule holds.
+      const rest = own.filter((d) => d[0] !== prop);
       this.previewRemoved = { rule: winner, cssText: winner.style.cssText };
       winner.style.cssText = rest.map((d) => d[0] + ":" + d[1]).join(";");
       if (this.drawSelection) this.drawSelection();
