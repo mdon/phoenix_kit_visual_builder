@@ -540,6 +540,44 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
     assert reset["hint"] == "from border · Tablet"
   end
 
+  test "R25 hints over variables skip dropped declarations", ctx do
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"border" => "var(--b)"},
+        "tablet" => %{"border-width" => "8", "border-top" => "1px solid red"}
+      })
+
+    menu =
+      ContextMenu.build(%{tree: doc, selected: ctx.div, breakpoint: "tablet"}, %{
+        "surface" => "prop",
+        "prop" => "border-top"
+      })
+
+    reset =
+      Enum.find(
+        menu["items"],
+        &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Reset on"))
+      )
+
+    assert reset["hint"] == "from border · Desktop"
+
+    menu =
+      ContextMenu.build(%{tree: doc, selected: ctx.div, breakpoint: "tablet"}, %{
+        "surface" => "node",
+        "id" => ctx.div,
+        "zone" => "top"
+      })
+
+    border =
+      Enum.find(
+        menu["items"],
+        &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Border"))
+      )
+
+    assert Enum.find(border["items"], &(&1["label"] == "Reset this side"))["hint"] ==
+             "back to a variable"
+  end
+
   describe "editor (demo)" do
     defp state(view), do: :sys.get_state(view.pid).socket.assigns
 

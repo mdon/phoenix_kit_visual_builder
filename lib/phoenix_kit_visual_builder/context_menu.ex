@@ -768,6 +768,11 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
 
   defp dropped?(_key, _value), do: false
 
+  defp part_key("border"), do: :all
+  defp part_key("border-width"), do: :w
+  defp part_key("border-" <> _side), do: :all
+  defp part_key(_prop), do: :other
+
   defp bare_number?(token), do: Regex.match?(@bare_number, token)
 
   # `0`, `0.0`, `-0`, `.0`, `0e5`: a zero needs no unit.
@@ -858,9 +863,15 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
         _ -> styles
       end
 
-    case side_value(without, bp, shorthand, side) do
-      nil -> gettext("back to unset")
-      {value, _} -> gettext("back to %{value}", value: value)
+    cond do
+      shorthand == "border" and border_shown(without, bp, side) == :unknown ->
+        gettext("back to a variable")
+
+      result = side_value(without, bp, shorthand, side) ->
+        gettext("back to %{value}", value: elem(result, 0))
+
+      true ->
+        gettext("back to unset")
     end
   end
 
@@ -987,8 +998,12 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     Enum.find_value([bp | Breakpoints.ancestors(bp)], gettext("unset"), fn at ->
       decls = Map.get(styles, at, %{})
 
-      if short = Enum.find(shorthands, &Map.has_key?(decls, &1)),
-        do: gettext("from %{prop}", prop: short) <> " · " <> Breakpoints.get(at).label
+      if short =
+           Enum.find(
+             shorthands,
+             &(Map.has_key?(decls, &1) and not dropped?(part_key(&1), decls[&1]))
+           ),
+         do: gettext("from %{prop}", prop: short) <> " · " <> Breakpoints.get(at).label
     end)
   end
 

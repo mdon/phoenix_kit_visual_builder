@@ -1575,8 +1575,14 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     abandonStale(e) {
       const owner = this.drag || this.pending;
       if (!owner || e.isPrimary === false) return;
-      // The left button still held: another button chorded into this drag.
-      if (e.pointerType === "mouse" && owner.pointerType === "mouse" && e.buttons & 1 && e.button !== 0) return;
+      if (owner.pointerType === "mouse") {
+        // A mouse drag survives a finger or pen (two devices at once), and a
+        // chorded button while the left one is held; a lost mouse release
+        // ends with the next mouse press.
+        if (e.pointerType !== "mouse") return;
+        if (e.buttons & 1 && e.button !== 0) return;
+      }
+      // A touch or pen press cannot outlive a new primary press.
       this.cancelPointer();
     },
 
