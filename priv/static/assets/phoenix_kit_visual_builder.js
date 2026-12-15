@@ -1262,6 +1262,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // the layout (display none, fixed/absolute) are left to the demo; so is
     // everything while text is being typed.
     previewStyle(id, decls) {
+      if (this.previewRemoved) {
+        this.previewRemoved.rule.parentStyleSheet && (this.previewRemoved.rule.style.cssText = this.previewRemoved.cssText);
+        this.previewRemoved = null;
+      }
       if (!this.previewSheet || !id || !/^[a-z0-9]{4,24}$/.test(id) || this.editing) return this.clearPreview();
       const jumpy = (prop, value) =>
         (prop === "display" && /^(none|contents)$/.test(value)) ||
@@ -1286,10 +1290,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     clearPreview() {
       const removed = this.previewRemoved;
       this.previewRemoved = null;
-      if (removed) {
-        // Put back what a reset preview took out (unless a render has
-        // replaced the rules since).
-        for (const r of removed) if (r.rule.parentStyleSheet) r.rule.style.setProperty(r.prop, r.value, r.priority);
+      if (removed && removed.rule.parentStyleSheet) {
+        // Put back the rule a reset preview rewrote (unless a render has
+        // replaced the rules since), whole, so its order stays.
+        removed.rule.style.cssText = removed.cssText;
       }
       if (!this.previewRule) {
         if (removed && this.drawSelection) this.drawSelection();
@@ -1300,38 +1304,44 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       if (this.drawSelection) this.drawSelection();
     },
 
-    // Whether the selected element has its own `prop` at this screen size.
-    ownHere(prop) {
+    // The selected element's own declarations at this screen size, in the
+    // order the page writes them: [[prop, value], …].
+    ownDecls() {
       const form = document.querySelector("#vb-inspector form[data-vb-own]");
       try {
-        return JSON.parse((form && form.dataset.vbOwn) || "[]").includes(prop);
+        const list = JSON.parse((form && form.dataset.vbOwn) || "[]");
+        return Array.isArray(list) ? list.filter((d) => Array.isArray(d) && d.length === 2) : [];
       } catch (_e) {
-        return false;
+        return [];
       }
     },
 
     // Previews removing the element's own `prop` at this screen size (what
-    // "—" or clicking the pressed button does): the declaration that wins
-    // now is taken out of the canvas's rule until clearPreview. Without an
-    // own value, nothing would change.
+    // "—" or clicking the pressed button does): this screen size's rule for
+    // the element is rewritten without it until clearPreview. That rule
+    // holds exactly the own declarations, so it is rebuilt from them (a
+    // CSSOM removeProperty would also drop longhands a shorthand set).
+    // Without an own value, nothing would change.
     previewReset(id, prop) {
       this.clearPreview();
-      if (!id || !/^[a-z0-9]{4,24}$/.test(id) || this.editing || !this.contentSheet || !this.ownHere(prop)) return;
-      const own = new RegExp("\\.vb-n-" + id + "(?![\\w-])");
+      const own = this.ownDecls();
+      if (!id || !/^[a-z0-9]{4,24}$/.test(id) || this.editing || !this.contentSheet || !own.some((d) => d[0] === prop)) return;
+      const mine = new RegExp("\\.vb-n-" + id + "(?![\\w-])");
       let winner = null;
       const walk = (rules) => {
         for (const rule of rules) {
           if (rule.media && rule.cssRules) {
             if (this.win.matchMedia(rule.conditionText || rule.media.mediaText).matches) walk(rule.cssRules);
-          } else if (rule.selectorText && own.test(rule.selectorText) && rule.style.getPropertyValue(prop) !== "") {
+          } else if (rule.selectorText && mine.test(rule.selectorText) && rule.style.getPropertyValue(prop) !== "") {
             winner = rule;
           }
         }
       };
       walk(this.contentSheet.cssRules);
       if (!winner) return;
-      this.previewRemoved = [{ rule: winner, prop, value: winner.style.getPropertyValue(prop), priority: winner.style.getPropertyPriority(prop) }];
-      winner.style.removeProperty(prop);
+      const rest = own.filter((d) => d[0] !== prop && safeCssValue(d[1]));
+      this.previewRemoved = { rule: winner, cssText: winner.style.cssText };
+      winner.style.cssText = rest.map((d) => d[0] + ":" + d[1]).join(";");
       if (this.drawSelection) this.drawSelection();
     },
 
@@ -1616,7 +1626,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         // "—": no value of its own here; it shows what it inherits, or the
         // browser's default.
         this.previewReset(this.selected, pk.prop);
-        this.showDemo(pk.prop, this.fieldInherited(pk.field));
+        this.showDemo(pk.prop, this.fieldInherited(pk.field) || "");
       } else {
         this.previewStyle(this.selected, this.withKept(pk.field, pk.prop, value));
         const def = DEMOS[pk.prop];
@@ -1631,7 +1641,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       const { field } = pk;
       const value = pk.options[i].value;
       // The preview stays until the change comes back rendered: no flicker.
-      this.closePicker(value !== "");
+      this.closePicker(true);
       field.value = value;
       // LiveView sends the form on input (text, debounced) and change.
       field.dispatchEvent(new Event("input", { bubbles: true }));

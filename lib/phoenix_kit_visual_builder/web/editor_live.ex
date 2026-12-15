@@ -1450,7 +1450,12 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
         bp_info: Breakpoints.get(bp),
         own_count: map_size(Map.get(styles, bp, %{})),
         preview_keep: preview_keep(Map.get(styles, bp, %{})),
-        preview_own: Jason.encode!(Map.keys(Map.get(styles, bp, %{})))
+        preview_own:
+          styles
+          |> Map.get(bp, %{})
+          |> Enum.sort_by(fn {prop, _} -> Style.order(prop) end)
+          |> Enum.map(fn {prop, value} -> [prop, value] end)
+          |> Jason.encode!()
       )
 
     ~H"""
