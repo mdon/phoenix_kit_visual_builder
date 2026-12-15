@@ -62,9 +62,11 @@ defmodule PhoenixKitVisualBuilder.Breakpoints do
     bp = Enum.at(@breakpoints, index)
     narrower = Enum.at(@breakpoints, index + 1)
 
+    # Range syntax, so a fractional width (browser zoom: 767.5px) still
+    # falls in exactly one range.
     [
-      narrower && "(min-width:#{narrower.max_width + 1}px)",
-      bp.max_width && "(max-width:#{bp.max_width}px)"
+      narrower && "(width > #{narrower.max_width}px)",
+      bp.max_width && "(width <= #{bp.max_width}px)"
     ]
     |> Enum.filter(& &1)
     |> Enum.join(" and ")

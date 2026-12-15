@@ -708,39 +708,70 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
         end
       end)
 
-    if origin, do: {border_text(state), origin}
+    # A variable or CSS-wide keyword: the browser knows, the menu does not
+    # pretend to.
+    if origin && state != :unknown, do: {border_text(state), origin}
   end
 
   # The declarations at one breakpoint that touch this side, in the order
   # the stylesheet writes them, as functions of the side's state.
   defp border_steps(decls, side, index) do
-    part = fn key -> fn v -> &Map.put(&1, key, nth_side(split_top_level(v), index, v)) end end
-
     [
-      {"border", fn v -> fn _ -> parse_border(v) end end},
-      {"border-width", part.(:w)},
-      {"border-style", part.(:s)},
-      {"border-color", part.(:c)},
-      {"border-" <> side, fn v -> fn _ -> parse_border(v) end end}
+      {"border", :all},
+      {"border-width", :w},
+      {"border-style", :s},
+      {"border-color", :c},
+      {"border-" <> side, :all}
     ]
     |> Enum.filter(fn {prop, _} -> Map.has_key?(decls, prop) end)
-    |> Enum.map(fn {prop, make} -> make.(decls[prop]) end)
+    |> Enum.map(fn {prop, key} -> &border_step(&1, key, decls[prop], index) end)
   end
 
   @border_styles ~w(none hidden dotted dashed solid double groove ridge inset outset)
 
-  defp parse_border(value) do
-    value
-    |> split_top_level()
-    |> Enum.reduce(%{w: "medium", s: "none", c: nil}, fn token, acc ->
-      cond do
-        token in @border_styles -> %{acc | s: token}
-        Regex.match?(~r/\A(-?[\d.]+[a-z%]*|thin|medium|thick)\z/, token) -> %{acc | w: token}
-        true -> %{acc | c: token}
-      end
-    end)
+  # One declaration applied to a side's state: a whole shorthand replaces
+  # it; a part (`border-width: 1px 2px`) sets this side's piece.
+  defp border_step(_state, :all, value, _index), do: parse_border(value)
+  defp border_step(:unknown, _key, _value, _index), do: :unknown
+
+  defp border_step(state, key, value, index) do
+    if opaque?(value), do: :unknown, else: Map.put(state, key, side_part(key, value, index))
   end
 
+  defp side_part(:s, v, index), do: String.downcase(nth_side(split_top_level(v), index, v))
+  defp side_part(_key, v, index), do: nth_side(split_top_level(v), index, v)
+
+  @wide_keywords ~w(inherit initial unset revert revert-layer)
+  @width_functions ~w(calc( min( max( clamp()
+
+  defp opaque?(value) do
+    lower = String.downcase(value)
+    String.contains?(lower, "var(") or Enum.any?(split_top_level(lower), &(&1 in @wide_keywords))
+  end
+
+  defp parse_border(value) do
+    if opaque?(value) do
+      :unknown
+    else
+      value
+      |> split_top_level()
+      |> Enum.reduce(%{w: "medium", s: "none", c: nil}, &border_token/2)
+    end
+  end
+
+  # CSS keywords are case-insensitive; widths may be computed.
+  defp border_token(token, acc) do
+    lower = String.downcase(token)
+
+    cond do
+      lower in @border_styles -> %{acc | s: lower}
+      Regex.match?(~r/\A(-?[\d.]+[a-z%]*|thin|medium|thick)\z/, lower) -> %{acc | w: token}
+      String.starts_with?(lower, @width_functions) -> %{acc | w: token}
+      true -> %{acc | c: token}
+    end
+  end
+
+  defp border_text(state) when not is_map_key(state, :s), do: "none"
   defp border_text(%{s: s}) when s in [nil, "none", "hidden"], do: "none"
 
   defp border_text(state) do
@@ -847,12 +878,12 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
       item(
         gettext("Reset on %{bp}", bp: bp_label),
         "style",
-        %{"set" => Map.new([prop | StyleSchema.sides(prop)], &{&1, ""})},
+        %{"set" => Map.new([prop | StyleSchema.covers(prop)], &{&1, ""})},
         disabled: not own_any?(styles, bp, prop),
         hint: inherited_value_hint(source, styles, bp, prop)
       ),
       item(gettext("Use on all screens"), "promote", %{"prop" => prop},
-        disabled: value == nil or promote_noop?(styles, prop, value),
+        disabled: value == nil or promote_noop?(state.tree, state.selected, bp, prop),
         hint: value
       ),
       sep(),
@@ -870,17 +901,16 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
 
   defp own_any?(styles, bp, prop) do
     decls = Map.get(styles, bp, %{})
-    Enum.any?([prop | StyleSchema.sides(prop)], &Map.has_key?(decls, &1))
+    Enum.any?([prop | StyleSchema.covers(prop)], &Map.has_key?(decls, &1))
   end
 
-  # "All screens" would change nothing: Desktop already has exactly this
-  # value and nothing (no side, no narrower breakpoint) overrides it.
-  defp promote_noop?(styles, prop, value) do
-    sides = StyleSchema.sides(prop)
-    base = Map.get(styles, Breakpoints.base(), %{})
-
-    base[prop] == value and not Enum.any?(sides, &Map.has_key?(base, &1)) and
-      not Enum.any?(tl(Breakpoints.keys()), &own_any?(styles, &1, prop))
+  # "All screens" would change nothing.
+  defp promote_noop?(tree, id, bp, prop) do
+    case do_run(tree, id, bp, "promote", %{"prop" => prop}) do
+      {:ok, ^tree, _} -> true
+      {:ok, _tree, _} -> false
+      _error -> true
+    end
   end
 
   defp inherited_value_hint({:own, _}, styles, bp, prop) do
@@ -1025,29 +1055,22 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   # Desktop value and everything that overrides it goes (narrower
   # breakpoints' values, and for padding and the like every single side),
   # in one step.
+  # "Use on all screens": the property, with every longhand it covers,
+  # becomes on Desktop exactly what this screen size shows, and the narrower
+  # sizes stop overriding it. Where a narrower size keeps a shorthand that
+  # would reset a promoted longhand, the longhand is written there too.
   defp do_run(tree, id, bp, "promote", %{"prop" => prop}) when is_binary(prop) do
-    node = Tree.find(tree, id)
+    with %{} = node <- Tree.find(tree, id),
+         true <- StyleSchema.allowed_property?(prop) do
+      styles = node["styles"] || %{}
+      group = [prop | StyleSchema.covers(prop)]
+      shown = Map.take(Style.effective(styles, bp), group)
 
-    case Map.get(Style.effective(node["styles"] || %{}, bp), prop) do
-      nil ->
-        {:error, gettext("Nothing to use.")}
-
-      value ->
-        sides = StyleSchema.sides(prop)
-        [base | narrower] = Breakpoints.keys()
-
-        clears =
-          for(at <- narrower, p <- [prop | sides], do: {at, p}) ++ for(p <- sides, do: {base, p})
-
-        clears
-        |> Enum.reduce_while(Tree.put_style(tree, id, base, prop, value), fn
-          {at, p}, {:ok, tree} -> {:cont, Tree.put_style(tree, id, at, p, nil)}
-          _step, error -> {:halt, error}
-        end)
-        |> case do
-          {:ok, tree} -> {:ok, tree, id}
-          error -> error
-        end
+      if shown == %{},
+        do: {:error, gettext("Nothing to use.")},
+        else: apply_writes(tree, id, promote_writes(styles, group, shown))
+    else
+      _ -> {:error, gettext("Nothing to use.")}
     end
   end
 
@@ -1062,6 +1085,42 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
        do: :editor
 
   defp do_run(_tree, _id, _bp, _action, _args), do: {:error, gettext("Unknown action.")}
+
+  # A shorthand at `at`, outside the group, that resets a member of it.
+  defp kept_shorthand?(styles, at, group) do
+    decls = Map.get(styles, at, %{})
+
+    Enum.any?(group, fn k ->
+      Enum.any?(StyleSchema.covering(k), &(&1 not in group and Map.has_key?(decls, &1)))
+    end)
+  end
+
+  defp promote_writes(styles, group, shown) do
+    [base | narrower] = Breakpoints.keys()
+
+    keeps =
+      for at <- narrower,
+          kept_shorthand?(styles, at, group),
+          k <- Map.keys(shown),
+          do: {at, k, shown[k]}
+
+    for(k <- group, do: {base, k, shown[k]}) ++
+      for(at <- narrower, k <- group, do: {at, k, nil}) ++ keeps
+  end
+
+  defp apply_writes(tree, id, writes) do
+    writes
+    |> Enum.reduce_while({:ok, tree}, fn {at, k, v}, {:ok, tree} ->
+      case Tree.put_style(tree, id, at, k, v) do
+        {:ok, tree} -> {:cont, {:ok, tree}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, tree} -> {:ok, tree, id}
+      error -> error
+    end
+  end
 
   defp root?(tree, id), do: tree["root"]["id"] == id
 

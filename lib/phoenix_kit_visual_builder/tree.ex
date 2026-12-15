@@ -274,8 +274,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
     with %{} = node <- find(doc, id) || {:error, "no such node"},
          %{} = parent <- parent(doc, id) || {:error, "the page itself cannot be unwrapped"},
          true <-
-           Components.container?(node["type"]) ||
-             {:error, "only a container can be unwrapped"},
+           unwrappable?(node["type"]) || {:error, "only a container can be unwrapped"},
          :ok <- accepts_all(parent, node["children"]) do
       children =
         Enum.flat_map(parent["children"], fn
@@ -374,6 +373,10 @@ defmodule PhoenixKitVisualBuilder.Tree do
         update_node(doc, id, &{:ok, toggle_hidden(&1, bp, hidden?)})
     end
   end
+
+  # A container, or a box whose component is not installed: its children
+  # can still be lifted out of it.
+  defp unwrappable?(type), do: Components.container?(type) or Components.get(type) == nil
 
   defp toggle_hidden(node, bp, hidden?) do
     current = node["hidden"] || []
@@ -612,7 +615,7 @@ defmodule PhoenixKitVisualBuilder.Tree do
        "props" => normalize_props(type, node["props"]),
        "styles" => Style.clean(node["styles"]),
        "classes" => clean_classes(node["classes"]),
-       "hidden" => clean_hidden(node["hidden"]),
+       "hidden" => if(type == "root", do: [], else: clean_hidden(node["hidden"])),
        "children" => Enum.reverse(children)
      }, seen, count}
   end

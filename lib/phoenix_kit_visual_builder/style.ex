@@ -95,20 +95,23 @@ defmodule PhoenixKitVisualBuilder.Style do
 
   # Square brackets (grid line names) must pair up outside quotes: an open
   # one would swallow the rest of the stylesheet.
+  # ( and [ nest properly outside quotes: `calc([1px)]` would leave a
+  # block open in the browser's parser and swallow the rules after it.
   defp brackets_balanced?(value) do
     value
     |> String.to_charlist()
-    |> Enum.reduce_while({nil, 0}, fn
-      q, {nil, d} when q in [?", ?'] -> {:cont, {q, d}}
-      q, {q, d} -> {:cont, {nil, d}}
-      _c, {quote, d} when quote != nil -> {:cont, {quote, d}}
-      ?[, {nil, d} -> {:cont, {nil, d + 1}}
-      ?], {nil, 0} -> {:halt, :error}
-      ?], {nil, d} -> {:cont, {nil, d - 1}}
+    |> Enum.reduce_while({nil, []}, fn
+      q, {nil, st} when q in [?", ?'] -> {:cont, {q, st}}
+      q, {q, st} -> {:cont, {nil, st}}
+      _c, {quote, st} when quote != nil -> {:cont, {quote, st}}
+      open, {nil, st} when open in [?(, ?[] -> {:cont, {nil, [open | st]}}
+      ?), {nil, [?( | st]} -> {:cont, {nil, st}}
+      ?], {nil, [?[ | st]} -> {:cont, {nil, st}}
+      close, _acc when close in [?), ?]] -> {:halt, :error}
       _c, acc -> {:cont, acc}
     end)
     |> case do
-      {_quote, 0} -> true
+      {_quote, []} -> true
       _ -> false
     end
   end
@@ -282,19 +285,21 @@ defmodule PhoenixKitVisualBuilder.Style do
     end
   end
 
-  defp inherited(styles, bp, prop) do
-    if value = get_in(styles, [bp, prop]), do: {:inherited, bp, value}
-  end
-
   @doc """
   The value of every property at `breakpoint` after inheritance: the
-  breakpoint's own declarations over those of the wider breakpoints.
+  breakpoint's own declarations over those of the wider breakpoints. As in
+  the browser, a shorthand at a narrower breakpoint resets the longhands a
+  wider one set (Tablet `padding` hides Desktop's `padding-top`).
   """
   @spec effective(styles(), String.t()) :: %{optional(String.t()) => String.t()}
   def effective(styles, breakpoint) do
     [breakpoint | Breakpoints.ancestors(breakpoint)]
     |> Enum.reverse()
-    |> Enum.reduce(%{}, fn bp, acc -> Map.merge(acc, Map.get(styles, bp, %{})) end)
+    |> Enum.reduce(%{}, fn bp, acc ->
+      decls = Map.get(styles, bp, %{})
+      reset = decls |> Map.keys() |> Enum.flat_map(&StyleSchema.covers/1)
+      acc |> Map.drop(reset) |> Map.merge(decls)
+    end)
   end
 
   @doc """
@@ -304,15 +309,20 @@ defmodule PhoenixKitVisualBuilder.Style do
   @spec source(styles(), String.t(), String.t()) ::
           {:own, String.t()} | {:inherited, String.t(), String.t()} | :unset
   def source(styles, breakpoint, prop) do
-    case get_in(styles, [breakpoint, prop]) do
-      nil ->
-        breakpoint
-        |> Breakpoints.ancestors()
-        |> Enum.find_value(:unset, &inherited(styles, &1, prop))
+    shorthands = StyleSchema.covering(prop)
 
-      value ->
-        {:own, value}
-    end
+    [breakpoint | Breakpoints.ancestors(breakpoint)]
+    |> Enum.reduce_while(:unset, fn bp, :unset ->
+      decls = Map.get(styles, bp, %{})
+
+      cond do
+        Map.has_key?(decls, prop) and bp == breakpoint -> {:halt, {:own, decls[prop]}}
+        Map.has_key?(decls, prop) -> {:halt, {:inherited, bp, decls[prop]}}
+        # A shorthand here resets whatever a wider breakpoint set.
+        Enum.any?(shorthands, &Map.has_key?(decls, &1)) -> {:halt, :unset}
+        true -> {:cont, :unset}
+      end
+    end)
   end
 
   @doc """

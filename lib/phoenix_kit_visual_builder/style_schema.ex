@@ -338,6 +338,26 @@ defmodule PhoenixKitVisualBuilder.StyleSchema do
   @spec sides(String.t()) :: [String.t()]
   def sides(prop), do: Map.get(@sides, prop, [])
 
+  # Shorthands and every allowed longhand they reset.
+  @covers @sides
+          |> Map.update("border", [], &(~w(border-width border-style border-color) ++ &1))
+
+  @covering Enum.reduce(@covers, %{}, fn {short, longs}, acc ->
+              Enum.reduce(longs, acc, &Map.update(&2, &1, [short], fn l -> [short | l] end))
+            end)
+
+  @doc """
+  The allowed longhands a declaration of `prop` resets: `padding` resets
+  `padding-top` …; `border` also resets `border-width/style/color`. `[]`
+  for a longhand.
+  """
+  @spec covers(String.t()) :: [String.t()]
+  def covers(prop), do: Map.get(@covers, prop, [])
+
+  @doc "The shorthands whose declaration resets `prop` (`padding-top` → `[\"padding\"]`)."
+  @spec covering(String.t()) :: [String.t()]
+  def covering(prop), do: Map.get(@covering, prop, [])
+
   @doc "Whether a document may carry `prop`."
   @spec allowed_property?(term()) :: boolean()
   def allowed_property?(prop) when is_binary(prop), do: prop in @properties

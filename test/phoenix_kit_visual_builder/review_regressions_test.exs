@@ -1,7 +1,7 @@
 defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
   use PhoenixKitVisualBuilder.LiveCase
 
-  alias PhoenixKitVisualBuilder.{ContextMenu, Tree}
+  alias PhoenixKitVisualBuilder.{Breakpoints, ContextMenu, Style, Tree}
 
   setup do
     doc = Tree.new_document()
@@ -84,7 +84,7 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
     css = PhoenixKitVisualBuilder.Renderer.render(doc)[:css]
 
     assert css =~
-             "@media (min-width:768px) and (max-width:1024px){.vb-doc .vb-n-#{ctx.div}{display:none!important}}"
+             "@media (width > 767px) and (width <= 1024px){.vb-doc .vb-n-#{ctx.div}{display:none!important}}"
 
     editor_css = PhoenixKitVisualBuilder.Renderer.render(doc, target: :editor)[:css]
     refute editor_css =~ "display:none!important"
@@ -139,8 +139,9 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
     {:ok, doc} = Tree.put_style(doc, ctx.div, "base", "padding-top", "40px")
     {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "mobile", "promote", %{"prop" => "padding"})
     styles = Tree.find(doc, ctx.div)["styles"]
+    # Mobile showed its shorthand and its own top; Desktop now shows both.
     assert styles["base"]["padding"] == "56px 16px"
-    refute styles["base"]["padding-top"]
+    assert styles["base"]["padding-top"] == "8px"
     refute Map.has_key?(styles, "mobile")
   end
 
@@ -152,5 +153,180 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
 
     once = Tree.normalize(%{"root" => deep})
     assert Tree.normalize(once) == once
+  end
+
+  # ── Round 4: re-review of the round-3 fixes ─────────────────────────
+
+  defp put_styles(doc, id, styles) do
+    Enum.reduce(styles, doc, fn {bp, decls}, doc ->
+      Enum.reduce(decls, doc, fn {prop, value}, doc ->
+        {:ok, doc} = Tree.put_style(doc, id, bp, prop, value)
+        doc
+      end)
+    end)
+  end
+
+  defp styles(doc, id), do: Tree.find(doc, id)["styles"]
+
+  test "R10 border sides: computed widths, variables, keywords, case", _ctx do
+    side = &ContextMenu.side_value(%{"base" => &1}, "base", "border", "top")
+
+    assert side.(%{"border" => "calc(1px + 1px) solid red"}) ==
+             {"calc(1px + 1px) solid red", :own}
+
+    assert side.(%{"border" => "1px SOLID red"}) == {"1px solid red", :own}
+    assert side.(%{"border-width" => "4px"}) == {"none", :own}
+    assert side.(%{"border" => "var(--vb-b)"}) == nil
+    assert side.(%{"border" => "2px solid red", "border-style" => "initial"}) == nil
+  end
+
+  test "R11 a narrower shorthand hides a wider longhand", ctx do
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"padding-top" => "40px"},
+        "tablet" => %{"padding" => "0"}
+      })
+
+    st = styles(doc, ctx.div)
+    refute Map.has_key?(Style.effective(st, "tablet"), "padding-top")
+    assert Style.source(st, "tablet", "padding-top") == :unset
+    assert Style.source(st, "base", "padding-top") == {:own, "40px"}
+    # Same breakpoint: the longhand still wins over its shorthand.
+    doc = put_styles(doc, ctx.div, %{"tablet" => %{"padding-top" => "8px"}})
+    assert Style.effective(styles(doc, ctx.div), "mobile")["padding-top"] == "8px"
+  end
+
+  test "R12 promote keeps what the screen shows, everywhere", ctx do
+    # Tablet's shorthand would reset the promoted Mobile longhand.
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "tablet" => %{"padding" => "12px"},
+        "mobile" => %{"padding-top" => "8px"}
+      })
+
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "mobile", "promote", %{"prop" => "padding-top"})
+    st = styles(doc, ctx.div)
+    for bp <- Breakpoints.keys(), do: assert(Style.effective(st, bp)["padding-top"] == "8px")
+
+    # Border parts on Desktop go with "border".
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{
+          "border-width" => "1px",
+          "border-style" => "solid",
+          "border-color" => "#e5e7eb"
+        },
+        "mobile" => %{"border" => "2px dashed #000", "border-width" => "8px"}
+      })
+
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "mobile", "promote", %{"prop" => "border"})
+
+    st = styles(doc, ctx.div)
+
+    assert Map.take(st["base"], ~w(border border-width border-style border-color)) ==
+             %{"border" => "2px dashed #000", "border-width" => "8px"}
+
+    assert Map.keys(st) == ["base"]
+
+    # Mobile shows Desktop's padding and its own top: nothing to do.
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"padding" => "96px 24px", "padding-top" => "40px"}
+      })
+
+    assert {:ok, ^doc, _} =
+             ContextMenu.run(doc, ctx.div, "mobile", "promote", %{"prop" => "padding"})
+
+    menu =
+      ContextMenu.build(%{tree: doc, selected: ctx.div, breakpoint: "mobile"}, %{
+        "surface" => "prop",
+        "prop" => "padding"
+      })
+
+    assert Enum.find(menu["items"], &(&1["label"] == "Use on all screens"))["disabled"]
+  end
+
+  test "R13 reset on a breakpoint clears border parts too", ctx do
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "mobile" => %{"border" => "2px dashed", "border-width" => "4px"}
+      })
+
+    menu =
+      ContextMenu.build(%{tree: doc, selected: ctx.div, breakpoint: "mobile"}, %{
+        "surface" => "prop",
+        "prop" => "border"
+      })
+
+    reset =
+      Enum.find(
+        menu["items"],
+        &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Reset on"))
+      )
+
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "mobile", reset["action"], reset["args"])
+    refute Map.has_key?(styles(doc, ctx.div), "mobile")
+  end
+
+  test "R14 crossed brackets, root hidden, fractional widths, unwrap unknown", ctx do
+    assert {:error, _} = Style.validate_value("calc([1px)]")
+    assert {:error, _} = Style.validate_value("[a calc(1px])")
+    assert {:ok, _} = Style.validate_value("calc((1px + 2px) * 2)")
+
+    root =
+      Tree.normalize(%{"root" => %{"type" => "root", "id" => "aaaa", "hidden" => ["base"]}})[
+        "root"
+      ]
+
+    assert root["hidden"] == []
+
+    assert Breakpoints.only_query("base") == "(width > 1024px)"
+    assert Breakpoints.only_query("tablet") == "(width > 767px) and (width <= 1024px)"
+    assert Breakpoints.only_query("mobile") == "(width <= 767px)"
+
+    doc =
+      Tree.normalize(%{
+        "root" => %{
+          "type" => "root",
+          "children" => [
+            %{"type" => "x.gone", "id" => "gone1", "children" => [%{"type" => "paragraph"}]}
+          ]
+        }
+      })
+
+    assert {:ok, doc, _} = Tree.unwrap(doc, "gone1")
+    assert [%{"type" => "paragraph"}] = doc["root"]["children"]
+    _ = ctx
+  end
+
+  describe "editor (demo)" do
+    defp state(view), do: :sys.get_state(view.pid).socket.assigns
+
+    test "R15 unknown inspector groups are ignored", %{conn: conn} do
+      {:ok, view, _} = live(conn, "/demo")
+      before = state(view).open_groups
+      for i <- 1..50, do: render_hook(view, "toggle_group", %{"group" => "g#{i}"})
+      assert state(view).open_groups == before
+      render_hook(view, "toggle_group", %{"group" => "typography"})
+      refute MapSet.member?(state(view).open_groups, "typography")
+    end
+
+    test "R16 undo puts the selection back where it was", %{conn: conn} do
+      {:ok, view, _} = live(conn, "/demo")
+      tree = state(view).tree
+      [first | _] = tree["root"]["children"]
+      render_hook(view, "select", %{"id" => first["id"]})
+
+      render_hook(view, "menu_run", %{
+        "id" => first["id"],
+        "bp" => "base",
+        "action" => "wrap",
+        "args" => %{"type" => "div"}
+      })
+
+      refute state(view).selected == first["id"]
+      render_hook(view, "undo", %{})
+      assert state(view).selected == first["id"]
+    end
   end
 end

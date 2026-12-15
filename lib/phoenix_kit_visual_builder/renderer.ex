@@ -52,7 +52,7 @@ defmodule PhoenixKitVisualBuilder.Renderer do
 
     %{
       html: root |> render_node(ctx) |> IO.iodata_to_binary(),
-      css: stylesheet(doc) <> hidden_rules(doc, target)
+      css: stylesheet(doc, target)
     }
   end
 
@@ -66,7 +66,9 @@ defmodule PhoenixKitVisualBuilder.Renderer do
 
     root
     |> collect()
+    |> Enum.reject(&(&1["id"] == root["id"]))
     |> Enum.flat_map(fn node -> Enum.map(node["hidden"] || [], &{&1, node["id"]}) end)
+    |> Enum.filter(fn {bp, _} -> Breakpoints.valid?(bp) end)
     |> Enum.group_by(fn {bp, _} -> bp end, fn {_, id} -> ".vb-doc .vb-n-" <> id end)
     |> Enum.sort_by(fn {bp, _} -> Enum.find_index(Breakpoints.keys(), &(&1 == bp)) end)
     |> Enum.map_join(fn {bp, selectors} ->
@@ -75,9 +77,12 @@ defmodule PhoenixKitVisualBuilder.Renderer do
     end)
   end
 
-  @doc "Just the CSS of `doc`: baseline, variables, then every node's rules."
-  @spec stylesheet(map()) :: String.t()
-  def stylesheet(%{"root" => root} = doc) do
+  @doc """
+  Just the CSS of `doc`: baseline, variables, every node's rules, then the
+  visibility rules (`target` as for `render/2`).
+  """
+  @spec stylesheet(map(), :page | :editor) :: String.t()
+  def stylesheet(%{"root" => root} = doc, target \\ :page) do
     root_id = root["id"]
 
     rules =
@@ -88,7 +93,8 @@ defmodule PhoenixKitVisualBuilder.Renderer do
         {selector, styles}
       end)
 
-    @baseline <> vars_rule(Map.get(doc, "vars", %{})) <> Style.stylesheet(rules)
+    @baseline <>
+      vars_rule(Map.get(doc, "vars", %{})) <> Style.stylesheet(rules) <> hidden_rules(doc, target)
   end
 
   defp vars_rule(vars) when map_size(vars) == 0, do: ""

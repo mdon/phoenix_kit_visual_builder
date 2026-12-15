@@ -255,6 +255,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.onOutside = (e) => this.menuOutside(e);
       this.onWindowChange = () => this.closeMenu(false);
       this.onScroll = (e) => {
+        if (performance.now() < (this.quietScroll || 0)) return;
         const t = e.target;
         if (this.menuState && !(t && t.closest && t.closest(".vb-cm"))) this.closeMenu(false);
       };
@@ -309,6 +310,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         setTimeout(() => {
           const field = this.el.querySelector('[name="' + CSS.escape(name) + '"]');
           if (field) {
+            this.quietScroll = performance.now() + 400;
             field.scrollIntoView({ block: "center" });
             field.focus();
           }
@@ -570,7 +572,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
 
     revealLayer(id) {
       const row = id && document.getElementById("vb-layer-" + id);
-      if (row && row.firstElementChild) row.firstElementChild.scrollIntoView({ block: "nearest" });
+      if (row && row.firstElementChild) {
+        this.quietScroll = performance.now() + 400;
+        row.firstElementChild.scrollIntoView({ block: "nearest" });
+      }
     },
 
     // ── frame events ──────────────────────────────────────────────────
@@ -853,11 +858,32 @@ window.PhoenixKitVisualBuilderHooks = (function () {
           this.menuOpenedBy = Date.now();
           // The touch's release must not also click what is under it.
           this.suppressClick = true;
-          setTimeout(() => (this.suppressClick = false), 800);
+          this.releaseGuard();
           this.cancelPointer();
           this.openMenu(target, point, invoker, true);
         }, 500)
       };
+    },
+
+    // After a long-press the finger is still down: its release (in either
+    // document) must not click what is under it; the click that follows
+    // it is swallowed, then taps work again.
+    releaseGuard() {
+      const docs = [window, this.win].filter(Boolean);
+      let fallback = null;
+      const done = () => {
+        docs.forEach((d) => {
+          d.removeEventListener("pointerup", done, true);
+          d.removeEventListener("pointercancel", done, true);
+        });
+        clearTimeout(fallback);
+        setTimeout(() => (this.suppressClick = false), 350);
+      };
+      docs.forEach((d) => {
+        d.addEventListener("pointerup", done, true);
+        d.addEventListener("pointercancel", done, true);
+      });
+      fallback = setTimeout(done, 10000);
     },
 
     // Screen pixels, whichever document the move comes from.
@@ -1446,8 +1472,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // ── drag and drop ─────────────────────────────────────────────────
 
     pointerDownParent(e) {
-      // A new press: an escaped drag released outside the window is over.
+      // A new press: an escaped drag released outside the window is over,
+      // and so is a drag whose release never arrived (a second finger
+      // is not primary and leaves the drag alone).
       this.escapedDrag = null;
+      this.abandonStale(e);
       if (e.button !== 0) return;
       const handle = e.target.closest("[data-vb-drag]");
       if (!handle || !this.el.contains(handle)) return;
@@ -1467,8 +1496,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     pointerDownFrame(e) {
-      // A new press: an escaped drag released outside the window is over.
+      // A new press: an escaped drag released outside the window is over,
+      // and so is a drag whose release never arrived (a second finger
+      // is not primary and leaves the drag alone).
       this.escapedDrag = null;
+      this.abandonStale(e);
       if (e.button !== 0) return;
       const handle = e.target.closest && e.target.closest('.vb-ov-bar button[data-act="move"]');
       if (!handle || !this.selected) return;
@@ -1509,6 +1541,13 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.drag.ghost.style.transform = "translate(" + (p.x + 12) + "px," + (p.y + 12) + "px)";
       this.drag.target = this.resolveTarget(p.x, p.y);
       this.drawDrop(this.drag.target);
+    },
+
+    abandonStale(e) {
+      const owner = this.drag || this.pending;
+      if (owner && e.isPrimary !== false && owner.pointerId != null && owner.pointerId !== e.pointerId) {
+        this.cancelPointer();
+      }
     },
 
     beginDrag() {
@@ -1566,14 +1605,14 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     },
 
     pointerUp(e, _fromFrame) {
-      const owner = this.drag || this.pending;
-      if (owner && owner.pointerId != null && e.pointerId !== owner.pointerId) return;
       if (this.escapedDrag != null && e.pointerId === this.escapedDrag) {
         this.escapedDrag = null;
         this.suppressClick = true;
         setTimeout(() => (this.suppressClick = false), 0);
         return;
       }
+      const owner = this.drag || this.pending;
+      if (owner && owner.pointerId != null && e.pointerId !== owner.pointerId) return;
       if (this.pending) {
         this.pending = null;
         return;

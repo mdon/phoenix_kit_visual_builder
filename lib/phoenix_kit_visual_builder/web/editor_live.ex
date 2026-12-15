@@ -141,13 +141,17 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       tree == socket.assigns.tree ->
         assign(socket, style_error: nil)
 
-      :erlang.external_size(tree) > @max_doc_bytes ->
+      too_large?(tree, socket.assigns.tree) ->
         put_flash(socket, :error, gettext("The page is too large for this change."))
 
       true ->
         socket
         |> assign(
-          past: Enum.take([socket.assigns.tree | socket.assigns.past], @history_limit),
+          past:
+            Enum.take(
+              [{socket.assigns.tree, socket.assigns.selected} | socket.assigns.past],
+              @history_limit
+            ),
           future: [],
           tree: tree,
           selected: selected,
@@ -244,8 +248,11 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
 
   def handle_event("select_parent", _params, socket) do
     case Tree.parent(socket.assigns.tree, socket.assigns.selected) do
-      nil -> {:noreply, socket}
-      parent -> {:noreply, socket |> assign(selected: parent["id"]) |> push_select()}
+      nil ->
+        {:noreply, socket}
+
+      parent ->
+        {:noreply, socket |> assign(selected: parent["id"], style_error: nil) |> push_select()}
     end
   end
 
@@ -334,14 +341,15 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       [] ->
         {:noreply, socket}
 
-      [previous | rest] ->
+      [{previous, selected} | rest] ->
         {:noreply,
          socket
          |> assign(
            past: rest,
-           future: [socket.assigns.tree | socket.assigns.future],
+           future: [{socket.assigns.tree, socket.assigns.selected} | socket.assigns.future],
            tree: previous,
-           selected: keep_selection(previous, socket.assigns.selected)
+           selected: keep_selection(previous, selected),
+           style_error: nil
          )
          |> schedule_save()
          |> push_render()}
@@ -353,14 +361,15 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       [] ->
         {:noreply, socket}
 
-      [next | rest] ->
+      [{next, selected} | rest] ->
         {:noreply,
          socket
          |> assign(
            future: rest,
-           past: [socket.assigns.tree | socket.assigns.past],
+           past: [{socket.assigns.tree, socket.assigns.selected} | socket.assigns.past],
            tree: next,
-           selected: keep_selection(next, socket.assigns.selected)
+           selected: keep_selection(next, selected),
+           style_error: nil
          )
          |> schedule_save()
          |> push_render()}
@@ -475,11 +484,14 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
   def handle_event("toggle_group", %{"group" => key}, socket)
       when is_binary(key) and byte_size(key) <= 40 do
     groups = socket.assigns.open_groups
+    known? = Enum.any?(StyleSchema.groups(), &(&1.key == key))
 
     groups =
-      if MapSet.member?(groups, key),
-        do: MapSet.delete(groups, key),
-        else: MapSet.put(groups, key)
+      cond do
+        not known? -> groups
+        MapSet.member?(groups, key) -> MapSet.delete(groups, key)
+        true -> MapSet.put(groups, key)
+      end
 
     {:noreply, assign(socket, open_groups: groups)}
   end
@@ -836,6 +848,13 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     Enum.reduce(opts, msg, fn {key, value}, acc ->
       String.replace(acc, "%{#{key}}", fn _ -> to_string(value) end)
     end)
+  end
+
+  # Over the cap and bigger than before: a page stored before the cap (or
+  # by the API) can still be made smaller.
+  defp too_large?(tree, before) do
+    size = :erlang.external_size(tree)
+    size > @max_doc_bytes and size > :erlang.external_size(before)
   end
 
   defp keep_selection(tree, id), do: if(Tree.find(tree, id), do: id, else: tree["root"]["id"])
