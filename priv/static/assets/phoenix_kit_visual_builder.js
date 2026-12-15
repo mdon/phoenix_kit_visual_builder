@@ -254,6 +254,14 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       this.onContextMenu = (e) => this.pageContextMenu(e);
       this.onOutside = (e) => this.menuOutside(e);
       this.onWindowChange = () => this.closeMenu(false);
+      // The last few pointer positions while a menu is open: where the
+      // mouse is heading decides whether a submenu may switch yet.
+      this.onMenuTrail = (e) => {
+        if (!this.menuState) return;
+        const trail = this.menuTrail || (this.menuTrail = []);
+        trail.push({ x: e.clientX, y: e.clientY });
+        if (trail.length > 4) trail.shift();
+      };
       this.onScroll = (e) => {
         if (performance.now() < (this.quietScroll || 0)) return;
         const t = e.target;
@@ -281,6 +289,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       window.addEventListener("resize", this.onWindowChange);
       window.addEventListener("blur", this.onWindowBlur);
       document.addEventListener("scroll", this.onScroll, true);
+      document.addEventListener("mousemove", this.onMenuTrail, true);
       this.el.addEventListener("click", this.onClickCapture, true);
       window.addEventListener("pointermove", this.onPointerMove);
       window.addEventListener("pointerup", this.onPointerUp);
@@ -338,6 +347,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       window.removeEventListener("resize", this.onWindowChange);
       window.removeEventListener("blur", this.onWindowBlur);
       document.removeEventListener("scroll", this.onScroll, true);
+      document.removeEventListener("mousemove", this.onMenuTrail, true);
       if (this.dropReleaseGuard) this.dropReleaseGuard();
       window.removeEventListener("keydown", this.onKey);
       window.removeEventListener("pointermove", this.onPointerMove);
@@ -994,6 +1004,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       panel.tabIndex = -1;
       panel.addEventListener("keydown", (e) => this.menuKey(e, depth));
       panel.addEventListener("contextmenu", (e) => e.preventDefault());
+      // Reached the submenu: whatever was waiting to replace it stays put.
+      panel.addEventListener("mouseenter", () => {
+        if (depth > 0) clearTimeout(this.submenuTimer);
+      });
       if (header) {
         panel.setAttribute("aria-label", header.title || "");
         const head = document.createElement("div");
@@ -1085,15 +1099,64 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       row.addEventListener("mouseenter", () => {
         if (this.sheetMode()) return;
         row.focus({ preventScroll: true });
-        clearTimeout(this.submenuTimer);
-        if (item.items && !item.disabled) {
-          this.submenuTimer = setTimeout(() => this.openSubmenu(row, depth, false), 120);
-        } else {
-          this.submenuTimer = setTimeout(() => this.closeLevels(depth + 1), 200);
-        }
+        this.hoverRow(row, depth);
+      });
+      // Still on a row whose switch was held back: once the pointer stops
+      // heading for the open submenu, switch.
+      row.addEventListener("mousemove", () => {
+        if (this.aimHeld === row) this.hoverRow(row, depth);
       });
       row.addEventListener("focus", () => this.previewItem(item));
       return row;
+    },
+
+    // "Menu aim": the row under the pointer takes over at once (its
+    // submenu opens, or the open one closes), unless the pointer is on its
+    // way into the open submenu and only crossing this row; then it waits
+    // until the pointer stops or turns away.
+    hoverRow(row, depth) {
+      clearTimeout(this.submenuTimer);
+      this.aimHeld = null;
+      const state = this.menuState;
+      if (!state) return;
+      const open = state.levels[depth + 1];
+      if (open && open.row === row) return;
+      if (open && this.aimingAt(open.el)) {
+        this.aimHeld = row;
+        this.submenuTimer = setTimeout(() => this.switchRow(row, depth), 300);
+        return;
+      }
+      this.switchRow(row, depth);
+    },
+
+    switchRow(row, depth) {
+      this.aimHeld = null;
+      if (!this.menuState || !row.isConnected || document.activeElement !== row) return;
+      const item = row._vbItem;
+      if (item && item.items && !item.disabled) this.openSubmenu(row, depth, false);
+      else this.closeLevels(depth + 1);
+    },
+
+    // Whether the pointer is moving into `panel`: its position now lies in
+    // the triangle between where it was a moment ago and the panel's near
+    // edge (a little taller, for a hand that is not quite straight).
+    aimingAt(panel) {
+      const trail = this.menuTrail || [];
+      if (trail.length < 2) return false;
+      const from = trail[0];
+      const now = trail[trail.length - 1];
+      if (from.x === now.x && from.y === now.y) return false;
+      const r = panel.getBoundingClientRect();
+      const nearX = r.left >= now.x ? r.left : r.right;
+      const a = { x: nearX, y: r.top - 40 };
+      const b = { x: nearX, y: r.bottom + 40 };
+      const side = (p, q, t) => (q.x - p.x) * (t.y - p.y) - (q.y - p.y) * (t.x - p.x);
+      const d1 = side(from, a, now);
+      const d2 = side(a, b, now);
+      const d3 = side(b, from, now);
+      const neg = d1 < 0 || d2 < 0 || d3 < 0;
+      const pos = d1 > 0 || d2 > 0 || d3 > 0;
+      return !(neg && pos);
     },
 
     placeMenu(panel, x, y, besideRect) {
@@ -1308,6 +1371,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       const state = this.menuState;
       this.menuReq = (this.menuReq || 0) + 1;
       clearTimeout(this.submenuTimer);
+      this.aimHeld = null;
+      this.menuTrail = [];
       if (!state) return;
       for (const level of state.levels) level.el.remove();
       this.menuState = null;
