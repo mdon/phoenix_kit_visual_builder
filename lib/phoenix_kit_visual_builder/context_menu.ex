@@ -740,16 +740,32 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
     |> Enum.map(fn {prop, key} -> &border_step(&1, key, decls[prop], index) end)
   end
 
+  @bare_number ~r/\A[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\z/i
+  @length ~r/\A([+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?[a-z%]+|0|thin|medium|thick)\z/
+
   @border_styles ~w(none hidden dotted dashed solid double groove ridge inset outset)
 
   # One declaration applied to a side's state: a whole shorthand replaces
   # it; a part (`border-width: 1px 2px`) sets this side's piece.
-  defp border_step(_state, :all, value, _index), do: parse_border(value)
-  defp border_step(:unknown, _key, _value, _index), do: :unknown
-
+  # A declaration the browser drops (a unitless width such as `8`) changes
+  # nothing.
   defp border_step(state, key, value, index) do
-    if opaque?(value), do: :unknown, else: Map.put(state, key, side_part(key, value, index))
+    cond do
+      dropped?(key, value) -> state
+      key == :all -> parse_border(value)
+      state == :unknown -> :unknown
+      opaque?(value) -> :unknown
+      true -> Map.put(state, key, side_part(key, value, index))
+    end
   end
+
+  defp dropped?(key, value) when key in [:all, :w] do
+    value
+    |> split_top_level()
+    |> Enum.any?(&(Regex.match?(@bare_number, &1) and not Regex.match?(~r/\A[+-]?0*\.?0*\z/, &1)))
+  end
+
+  defp dropped?(_key, _value), do: false
 
   defp side_part(:s, v, index), do: String.downcase(nth_side(split_top_level(v), index, v))
   defp side_part(_key, v, index), do: nth_side(split_top_level(v), index, v)
@@ -778,7 +794,7 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
 
     cond do
       lower in @border_styles -> %{acc | s: lower}
-      Regex.match?(~r/\A(-?[\d.]+[a-z%]*|thin|medium|thick)\z/, lower) -> %{acc | w: token}
+      Regex.match?(@length, lower) -> %{acc | w: token}
       String.starts_with?(lower, @width_functions) -> %{acc | w: token}
       true -> %{acc | c: token}
     end
@@ -929,16 +945,34 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
   # What the reset leaves: the same breakpoint's other declarations stay.
   defp inherited_value_hint({:own, _}, styles, bp, prop) do
     cleared = Map.update(styles, bp, %{}, &Map.drop(&1, [prop | StyleSchema.covers(prop)]))
-    kept = Enum.find(StyleSchema.covering(prop), &Map.has_key?(Map.get(cleared, bp, %{}), &1))
 
-    case Style.source(cleared, bp, prop) do
-      {:inherited, from, v} -> "#{v} · #{Breakpoints.get(from).label}"
-      _ when kept != nil -> gettext("from %{prop}", prop: kept)
-      _ -> gettext("unset")
+    case {Style.source(cleared, bp, prop), border_edge(prop)} do
+      {{:inherited, from, v}, _} -> "#{v} · #{Breakpoints.get(from).label}"
+      {_, edge} when edge != nil -> border_hint(border_side(cleared, bp, edge))
+      _ -> shorthand_hint(cleared, bp, prop)
     end
   end
 
   defp inherited_value_hint(_source, _styles, _bp, _prop), do: nil
+
+  defp border_edge("border-" <> edge) when edge in @edges, do: edge
+  defp border_edge(_prop), do: nil
+
+  defp border_hint(nil), do: gettext("unset")
+  defp border_hint({text, :own}), do: text
+  defp border_hint({text, {:inherited, at}}), do: "#{text} · #{Breakpoints.get(at).label}"
+
+  # Left to a shorthand (here or wider): name it.
+  defp shorthand_hint(styles, bp, prop) do
+    shorthands = StyleSchema.covering(prop)
+
+    Enum.find_value([bp | Breakpoints.ancestors(bp)], gettext("unset"), fn at ->
+      decls = Map.get(styles, at, %{})
+
+      if short = Enum.find(shorthands, &Map.has_key?(decls, &1)),
+        do: gettext("from %{prop}", prop: short) <> " · " <> Breakpoints.get(at).label
+    end)
+  end
 
   # ── helpers ─────────────────────────────────────────────────────────
 
@@ -1103,18 +1137,24 @@ defmodule PhoenixKitVisualBuilder.ContextMenu do
 
     if :unknown in shown or Enum.all?(shown, &is_nil/1),
       do: {:error, gettext("Nothing to use.")},
-      else: apply_writes(tree, id, border_writes(Enum.map(shown, &(&1 || "none"))))
+      else: apply_writes(tree, id, border_writes(shown))
   end
 
-  # Desktop gets the four sides (one `border` when they match); every
-  # other border declaration goes.
+  # Desktop gets the sides a border property reaches (one `border` when
+  # all four match); a side none reaches keeps the component's own look.
+  # Every other border declaration goes.
   defp border_writes(texts) do
     [base | _] = keys = Breakpoints.keys()
 
     sets =
       case Enum.uniq(texts) do
-        [one] -> [{base, "border", one}]
-        _ -> Enum.zip_with(@edges, texts, &{base, "border-" <> &1, &2})
+        [one] when one != nil ->
+          [{base, "border", one}]
+
+        _ ->
+          for {side, text} <- Enum.zip(@edges, texts),
+              text != nil,
+              do: {base, "border-" <> side, text}
       end
 
     for(at <- keys, k <- StyleSchema.border_family(), do: {at, k, nil}) ++ sets

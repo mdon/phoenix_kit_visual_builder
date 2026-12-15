@@ -1,7 +1,7 @@
 defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
   use PhoenixKitVisualBuilder.LiveCase
 
-  alias PhoenixKitVisualBuilder.{Breakpoints, ContextMenu, Style, Tree}
+  alias PhoenixKitVisualBuilder.{Breakpoints, ContextMenu, Style, StyleSchema, Tree}
 
   setup do
     doc = Tree.new_document()
@@ -394,7 +394,7 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
         &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Reset on"))
       )
 
-    assert reset["hint"] == "from padding"
+    assert reset["hint"] == "from padding · Tablet"
 
     doc =
       Tree.normalize(%{
@@ -421,6 +421,71 @@ defmodule PhoenixKitVisualBuilder.ReviewRegressionsTest do
       )
 
     refute unwrap["disabled"]
+  end
+
+  # ── Round 6 ─────────────────────────────────────────────────────────
+
+  test "R21 border tokens: signed and exponent widths, dropped unitless widths", _ctx do
+    side = &ContextMenu.side_value(&1, "tablet", "border", "top")
+    assert side.(%{"tablet" => %{"border" => "+2px solid red"}}) == {"+2px solid red", :own}
+    assert side.(%{"tablet" => %{"border" => "1e1px solid"}}) == {"1e1px solid", :own}
+
+    # The browser drops `border-width: 8`; the 2px border stays.
+    styles = %{"base" => %{"border" => "2px solid #000"}, "tablet" => %{"border-width" => "8"}}
+    assert {"2px solid #000", _} = side.(styles)
+  end
+
+  test "R22 promote leaves sides nothing styled alone", ctx do
+    doc = put_styles(ctx.doc, ctx.div, %{"tablet" => %{"border-top" => "2px solid red"}})
+    {:ok, doc, _} = ContextMenu.run(doc, ctx.div, "tablet", "promote", %{"prop" => "border"})
+    st = styles(doc, ctx.div)
+    assert Map.take(st["base"], StyleSchema.border_family()) == %{"border-top" => "2px solid red"}
+    refute Map.has_key?(st, "tablet")
+
+    # On Desktop, with only a top border, it changes nothing.
+    doc = put_styles(ctx.doc, ctx.div, %{"base" => %{"border-top" => "2px solid red"}})
+
+    assert {:ok, ^doc, _} =
+             ContextMenu.run(doc, ctx.div, "base", "promote", %{"prop" => "border"})
+  end
+
+  test "R23 reset hints say what is left", ctx do
+    hint = fn doc, bp, prop ->
+      menu =
+        ContextMenu.build(%{tree: doc, selected: ctx.div, breakpoint: bp}, %{
+          "surface" => "prop",
+          "prop" => prop
+        })
+
+      Enum.find(
+        menu["items"],
+        &(is_binary(&1["label"]) and String.starts_with?(&1["label"], "Reset on"))
+      )["hint"]
+    end
+
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"border" => "1px solid black"},
+        "tablet" => %{"border-width" => "8px"}
+      })
+
+    assert hint.(doc, "tablet", "border-width") == "from border · Desktop"
+
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "tablet" => %{"border-color" => "blue", "border-top" => "1px solid red"}
+      })
+
+    assert hint.(doc, "tablet", "border-top") == "none"
+
+    doc =
+      put_styles(ctx.doc, ctx.div, %{
+        "base" => %{"border-top" => "2px solid red"},
+        "tablet" => %{"border-width" => "8px"},
+        "mobile" => %{"border-top" => "1px dashed green"}
+      })
+
+    assert hint.(doc, "mobile", "border-top") == "8px solid red · Tablet"
   end
 
   describe "editor (demo)" do

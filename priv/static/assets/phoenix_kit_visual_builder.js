@@ -574,11 +574,15 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     revealLayer(id) {
       const row = id && document.getElementById("vb-layer-" + id);
       if (row && row.firstElementChild) {
+        // Only a row out of sight scrolls; the scroll that brings it in
+        // (the panel's, or the page's around it, smooth or not) must not
+        // close the menu being opened.
+        const r = row.firstElementChild.getBoundingClientRect();
         const panel = document.getElementById("vb-layers");
-        const before = panel && panel.scrollTop;
+        const p = panel ? panel.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+        const inView = r.top >= Math.max(p.top, 0) && r.bottom <= Math.min(p.bottom, window.innerHeight);
+        if (!inView) this.quietScroll = performance.now() + 800;
         row.firstElementChild.scrollIntoView({ block: "nearest" });
-        // Only a scroll this caused is ignored by the menu.
-        if (panel && panel.scrollTop !== before) this.quietScroll = performance.now() + 400;
       }
     },
 
@@ -882,8 +886,15 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         docs.forEach((d) => {
           d.removeEventListener("pointerup", done, true);
           d.removeEventListener("pointercancel", done, true);
+          d.removeEventListener("pointerdown", fresh, true);
         });
         this.dropReleaseGuard = null;
+      };
+      // A new primary press: that release was lost (an OS gesture took it).
+      const fresh = (e) => {
+        if (e.pointerId === pointerId || e.isPrimary === false) return;
+        off();
+        this.suppressClick = false;
       };
       const done = (e) => {
         if (e.pointerId !== pointerId) return;
@@ -893,6 +904,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       docs.forEach((d) => {
         d.addEventListener("pointerup", done, true);
         d.addEventListener("pointercancel", done, true);
+        d.addEventListener("pointerdown", fresh, true);
       });
       this.dropReleaseGuard = off;
     },
@@ -1487,8 +1499,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       // and so is a drag whose release never arrived (a second finger
       // is not primary and leaves the drag alone).
       if (e.isPrimary !== false) this.escapedDrag = null;
-      this.abandonStale(e);
       if (e.button !== 0) return;
+      this.abandonStale(e);
       const handle = e.target.closest("[data-vb-drag]");
       if (!handle || !this.el.contains(handle)) return;
       const kind = handle.getAttribute("data-vb-drag");
@@ -1496,6 +1508,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         x: e.clientX,
         y: e.clientY,
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         handle,
         source:
           kind === "new"
@@ -1511,8 +1524,8 @@ window.PhoenixKitVisualBuilderHooks = (function () {
       // and so is a drag whose release never arrived (a second finger
       // is not primary and leaves the drag alone).
       if (e.isPrimary !== false) this.escapedDrag = null;
-      this.abandonStale(e);
       if (e.button !== 0) return;
+      this.abandonStale(e);
       const handle = e.target.closest && e.target.closest('.vb-ov-bar button[data-act="move"]');
       if (!handle || !this.selected) return;
       e.preventDefault();
@@ -1521,6 +1534,7 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         x: e.clientX,
         y: e.clientY,
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         handle,
         source: { kind: "node", id: this.selected },
         label: el ? this.typeLabel(el) : "",
@@ -1557,7 +1571,11 @@ window.PhoenixKitVisualBuilderHooks = (function () {
     // A primary press means every earlier press has ended (a mouse reuses
     // its pointer id, so the id cannot tell).
     abandonStale(e) {
-      if (e.isPrimary !== false && (this.drag || this.pending)) this.cancelPointer();
+      const owner = this.drag || this.pending;
+      if (!owner || e.isPrimary === false) return;
+      // A touch drag survives a mouse click, and the other way round.
+      if (owner.pointerType && e.pointerType && owner.pointerType !== e.pointerType) return;
+      this.cancelPointer();
     },
 
     beginDrag() {

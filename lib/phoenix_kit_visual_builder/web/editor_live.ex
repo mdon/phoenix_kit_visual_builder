@@ -857,6 +857,20 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
     size > @max_doc_bytes and size > :erlang.external_size(before)
   end
 
+  # A border side that `border-width/style/color` changed in part has no
+  # single declared value: the placeholder shows what the browser draws.
+  defp side_source(styles, bp, "border", "border-" <> edge = prop) do
+    with :unset <- Style.source(styles, bp, prop),
+         {text, origin} <- ContextMenu.side_value(styles, bp, "border", edge) do
+      {:inherited, if(origin == :own, do: bp, else: elem(origin, 1)), text}
+    else
+      nil -> :unset
+      source -> source
+    end
+  end
+
+  defp side_source(styles, bp, _shorthand, prop), do: Style.source(styles, bp, prop)
+
   defp keep_selection(tree, id), do: if(Tree.find(tree, id), do: id, else: tree["root"]["id"])
 
   defp position("before"), do: :before
@@ -1492,10 +1506,10 @@ defmodule PhoenixKitVisualBuilder.Web.EditorLive do
       assign(assigns,
         all: Style.source(assigns.styles, assigns.breakpoint, control.prop),
         sides: %{
-          top: {top, Style.source(assigns.styles, assigns.breakpoint, top)},
-          right: {right, Style.source(assigns.styles, assigns.breakpoint, right)},
-          bottom: {bottom, Style.source(assigns.styles, assigns.breakpoint, bottom)},
-          left: {left, Style.source(assigns.styles, assigns.breakpoint, left)}
+          top: {top, side_source(assigns.styles, assigns.breakpoint, control.prop, top)},
+          right: {right, side_source(assigns.styles, assigns.breakpoint, control.prop, right)},
+          bottom: {bottom, side_source(assigns.styles, assigns.breakpoint, control.prop, bottom)},
+          left: {left, side_source(assigns.styles, assigns.breakpoint, control.prop, left)}
         },
         list_id: "vb-dl-#{assigns.group}-#{control.prop}",
         own?:
