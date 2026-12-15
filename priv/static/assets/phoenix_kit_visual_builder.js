@@ -1335,7 +1335,10 @@ window.PhoenixKitVisualBuilderHooks = (function () {
         for (const rule of rules) {
           if (rule.media && rule.cssRules) {
             if (this.win.matchMedia(rule.conditionText || rule.media.mediaText).matches) walk(rule.cssRules);
-          } else if (rule.selectorText && mine.includes(rule.selectorText.trim())) {
+          } else if (rule.selectorText && mine.includes(rule.selectorText.trim()) && !/!\s*important/i.test(rule.style.cssText)) {
+            // (The faded look of a hidden element is a rule of its own,
+            // with the same selector when it is the only one hidden; it is
+            // all !important, which saved values never are.)
             // The last one that applies is this screen size's: the element
             // has its own value here, and narrower sizes don't match.
             winner = rule;
